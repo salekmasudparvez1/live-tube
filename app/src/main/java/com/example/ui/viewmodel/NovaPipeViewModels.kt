@@ -17,6 +17,7 @@ import com.example.data.local.SubscriptionEntity
 import com.example.data.local.UserSettings
 import com.example.data.local.WatchHistoryEntity
 import com.example.data.model.ChannelInfo
+import com.example.data.model.HomeCategory
 import com.example.data.model.PreferredFormat
 import com.example.data.model.PreferredResolution
 import com.example.data.model.SearchResultItem
@@ -36,18 +37,13 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class FeedTabMode {
-    SUBSCRIPTIONS,
-    TRENDING
-}
-
 data class FeedUiState(
-    val tabMode: FeedTabMode = FeedTabMode.SUBSCRIPTIONS,
+    val selectedCategory: HomeCategory = HomeCategory.ALL,
     val selectedChannelId: String? = null,
+    val homeVideos: List<VideoItem> = emptyList(),
     val subscriptionVideos: List<VideoItem> = emptyList(),
-    val trendingVideos: List<VideoItem> = emptyList(),
-    val isLoadingFeed: Boolean = false,
-    val isLoadingTrending: Boolean = false,
+    val isLoadingHome: Boolean = false,
+    val isLoadingSubscriptions: Boolean = false,
     val errorMessage: String? = null
 )
 
@@ -68,62 +64,70 @@ class FeedViewModel(
                 refreshSubscriptionFeed(subs)
             }
         }
-        refreshTrending()
+        loadHomeCategory(HomeCategory.ALL)
     }
 
-    fun setTabMode(mode: FeedTabMode) {
-        _uiState.update { it.copy(tabMode = mode) }
-        if (mode == FeedTabMode.TRENDING && _uiState.value.trendingVideos.isEmpty()) {
-            refreshTrending()
-        }
+    fun selectCategory(category: HomeCategory) {
+        _uiState.update { it.copy(selectedCategory = category) }
+        loadHomeCategory(category, forceRefresh = false)
     }
 
     fun selectChannelFilter(channelId: String?) {
         _uiState.update { it.copy(selectedChannelId = channelId) }
     }
 
-    fun refreshCurrent() {
-        if (_uiState.value.tabMode == FeedTabMode.SUBSCRIPTIONS) {
-            refreshSubscriptionFeed(subscriptions.value)
-        } else {
-            refreshTrending()
-        }
+    fun refreshHome() {
+        loadHomeCategory(_uiState.value.selectedCategory, forceRefresh = true)
     }
 
-    private fun refreshSubscriptionFeed(subs: List<SubscriptionEntity>) {
-        if (subs.isEmpty()) {
-            _uiState.update { it.copy(subscriptionVideos = emptyList(), isLoadingFeed = false) }
-            return
-        }
+    fun refreshSubscriptions() {
+        refreshSubscriptionFeed(subscriptions.value)
+    }
+
+    private fun loadHomeCategory(category: HomeCategory, forceRefresh: Boolean = false) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingFeed = true, errorMessage = null) }
-            runCatching { youtubeRepository.fetchSubscriptionFeed(subs) }
+            _uiState.update { it.copy(isLoadingHome = true, errorMessage = null) }
+            runCatching { youtubeRepository.fetchHomeFeed(category, forceRefresh) }
                 .onSuccess { videos ->
-                    _uiState.update { it.copy(subscriptionVideos = videos, isLoadingFeed = false) }
+                    _uiState.update {
+                        it.copy(
+                            homeVideos = videos.distinctBy { v -> v.id },
+                            isLoadingHome = false
+                        )
+                    }
                 }
                 .onFailure { err ->
                     _uiState.update {
                         it.copy(
-                            isLoadingFeed = false,
-                            errorMessage = err.message ?: "Failed to refresh feed"
+                            isLoadingHome = false,
+                            errorMessage = err.message ?: "Unable to load YouTube feed"
                         )
                     }
                 }
         }
     }
 
-    fun refreshTrending() {
+    private fun refreshSubscriptionFeed(subs: List<SubscriptionEntity>) {
+        if (subs.isEmpty()) {
+            _uiState.update { it.copy(subscriptionVideos = emptyList(), isLoadingSubscriptions = false) }
+            return
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingTrending = true, errorMessage = null) }
-            runCatching { youtubeRepository.fetchTrending() }
+            _uiState.update { it.copy(isLoadingSubscriptions = true, errorMessage = null) }
+            runCatching { youtubeRepository.fetchSubscriptionFeed(subs) }
                 .onSuccess { videos ->
-                    _uiState.update { it.copy(trendingVideos = videos, isLoadingTrending = false) }
+                    _uiState.update {
+                        it.copy(
+                            subscriptionVideos = videos.distinctBy { v -> v.id },
+                            isLoadingSubscriptions = false
+                        )
+                    }
                 }
                 .onFailure { err ->
                     _uiState.update {
                         it.copy(
-                            isLoadingTrending = false,
-                            errorMessage = err.message ?: "Unable to fetch trending videos"
+                            isLoadingSubscriptions = false,
+                            errorMessage = err.message ?: "Failed to refresh subscriptions"
                         )
                     }
                 }
@@ -202,7 +206,6 @@ class SearchViewModel(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSearching = true, errorMessage = null) }
-            // Check if user pasted a YouTube URL or @handle directly
             val direct = runCatching { youtubeRepository.resolveDirectInput(trimmed) }.getOrNull()
             when (direct) {
                 is DirectInputResolution.OpenVideo -> {
@@ -395,7 +398,12 @@ class ChannelViewModel(
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             runCatching { youtubeRepository.fetchChannel(channelId, fallbackName, fallbackAvatar) }
                 .onSuccess { info ->
-                    _uiState.update { it.copy(isLoading = false, channel = info) }
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            channel = info.copy(videos = info.videos.distinctBy { v -> v.id })
+                        )
+                    }
                 }
                 .onFailure { err ->
                     _uiState.update {

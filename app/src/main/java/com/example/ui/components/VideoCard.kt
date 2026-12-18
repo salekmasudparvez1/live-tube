@@ -40,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -53,6 +52,10 @@ import com.example.data.model.VideoItem
 import com.example.data.remote.formatCompactNumber
 import com.example.data.remote.formatDuration
 
+/**
+ * Authentic live YouTube mobile feed card: full-bleed 16:9 thumbnail, crisp LIVE/duration badge,
+ * 36dp circular channel avatar, 2-line title, compact metadata line, and 3-dot overflow menu.
+ */
 @Composable
 fun VideoCard(
     video: VideoItem,
@@ -61,160 +64,151 @@ fun VideoCard(
     onOpenChannel: (channelId: String, channelName: String, avatarUrl: String) -> Unit,
     onWatchLater: (VideoItem) -> Unit,
     onShare: (VideoItem) -> Unit,
+    edgeToEdge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
-    Card(
+    Column(
         modifier = modifier
             .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
             .testTag("video_card_${video.id}")
-            .clickable { onPlay(video) },
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            .clickable { onPlay(video) }
     ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            ) {
-                AsyncImage(
-                    model = video.thumbnailUrl,
-                    contentDescription = video.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                // Subtle bottom scrim for badge legibility
-                Box(
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (edgeToEdge) Modifier else Modifier.clip(MaterialTheme.shapes.medium))
+                .aspectRatio(16f / 9f)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+        ) {
+            AsyncImage(
+                model = video.thumbnailUrl,
+                contentDescription = video.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            val badgeText = when {
+                video.isLive -> "● LIVE"
+                video.durationSeconds > 0L -> formatDuration(video.durationSeconds)
+                else -> ""
+            }
+            if (badgeText.isNotEmpty()) {
+                Surface(
+                    color = if (video.isLive) Color(0xCCFF0033) else Color.Black.copy(alpha = 0.84f),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
-                            )
-                        )
-                )
-                val badgeText = when {
-                    video.isLive -> "LIVE"
-                    video.durationSeconds > 0L -> formatDuration(video.durationSeconds)
-                    else -> ""
-                }
-                if (badgeText.isNotEmpty()) {
-                    Surface(
-                        color = if (video.isLive) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.82f),
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                    ) {
-                        Text(
-                            text = badgeText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                        )
-                    }
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                 }
             }
+        }
 
-            Row(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = if (edgeToEdge) 12.dp else 4.dp,
+                    end = 2.dp,
+                    top = 10.dp,
+                    bottom = 14.dp
+                ),
+            verticalAlignment = Alignment.Top
+        ) {
+            ChannelAvatar(
+                avatarUrl = video.channelAvatarUrl,
+                channelName = video.channelName,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                ChannelAvatar(
-                    avatarUrl = video.channelAvatarUrl,
-                    channelName = video.channelName,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = video.channelId.isNotBlank()) {
-                            onOpenChannel(video.channelId, video.channelName, video.channelAvatarUrl)
-                        }
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = video.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    val metaParts = buildList {
-                        add(video.channelName)
-                        if (video.viewsCount >= 0) add("${formatCompactNumber(video.viewsCount)} views")
-                        if (video.publishedText.isNotBlank()) add(video.publishedText)
+                    .padding(top = 2.dp)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = video.channelId.isNotBlank()) {
+                        onOpenChannel(video.channelId, video.channelName, video.channelAvatarUrl)
                     }
-                    Text(
-                        text = metaParts.joinToString(" • "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = video.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                val metaParts = buildList {
+                    add(video.channelName)
+                    if (video.viewsCount >= 0) add("${formatCompactNumber(video.viewsCount)} views")
+                    if (video.publishedText.isNotBlank()) add(video.publishedText)
+                }
+                Text(
+                    text = metaParts.joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("video_menu_${video.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "More actions for ${video.title}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.testTag("video_menu_${video.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = "More actions for ${video.title}",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Play Background Audio") },
-                            leadingIcon = { Icon(Icons.Default.Headphones, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onPlayAudio(video)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Save to Watch Later") },
-                            leadingIcon = { Icon(Icons.Default.WatchLater, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onWatchLater(video)
-                            }
-                        )
-                        if (video.channelId.isNotBlank()) {
-                            DropdownMenuItem(
-                                text = { Text("Go to Channel") },
-                                leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onOpenChannel(video.channelId, video.channelName, video.channelAvatarUrl)
-                                }
-                            )
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Play Background Audio") },
+                        leadingIcon = { Icon(Icons.Default.Headphones, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onPlayAudio(video)
                         }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Save to Watch Later") },
+                        leadingIcon = { Icon(Icons.Default.WatchLater, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onWatchLater(video)
+                        }
+                    )
+                    if (video.channelId.isNotBlank()) {
                         DropdownMenuItem(
-                            text = { Text("Share Link") },
-                            leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                            text = { Text("Go to Channel") },
+                            leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
                             onClick = {
                                 menuExpanded = false
-                                onShare(video)
+                                onOpenChannel(video.channelId, video.channelName, video.channelAvatarUrl)
                             }
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text("Share Link") },
+                        leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShare(video)
+                        }
+                    )
                 }
             }
         }
@@ -240,7 +234,7 @@ fun ChannelAvatar(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = channelName.trim().firstOrNull()?.uppercase() ?: "Y",
+                text = channelName.trim().firstOrNull()?.uppercase() ?: "L",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
@@ -308,7 +302,7 @@ fun ChannelResultCard(
                 color = if (isSubscribed) {
                     MaterialTheme.colorScheme.surfaceContainerHighest
                 } else {
-                    MaterialTheme.colorScheme.primary
+                    MaterialTheme.colorScheme.onBackground
                 },
                 modifier = Modifier.testTag("subscribe_btn_${channel.id}")
             ) {
@@ -318,7 +312,7 @@ fun ChannelResultCard(
                     color = if (isSubscribed) {
                         MaterialTheme.colorScheme.onSurface
                     } else {
-                        MaterialTheme.colorScheme.onPrimary
+                        MaterialTheme.colorScheme.background
                     },
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                 )

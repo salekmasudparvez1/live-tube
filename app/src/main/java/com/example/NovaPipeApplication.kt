@@ -1,6 +1,10 @@
 package com.example
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.example.data.download.VideoDownloadManager
 import com.example.data.local.AppPreferences
 import com.example.data.local.LocalLibraryRepository
@@ -18,7 +22,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 
-class AppContainer(application: Application) {
+class AppContainer(private val application: Application) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val preferences = AppPreferences(application)
@@ -26,53 +30,87 @@ class AppContainer(application: Application) {
     @Volatile
     private var preferIpv4Flag = true
 
-    val networkModule = NetworkModule(preferIpv4Provider = { preferIpv4Flag })
+    @Volatile
+    var backgroundPlayEnabledFlag: Boolean = true
+        private set
 
-    val database = NovaPipeDatabase.build(application)
-    val libraryRepository = LocalLibraryRepository(database, preferences)
-
-    private val pipedClient = PipedApiClient(networkModule)
-    private val htmlFallback = YouTubeHtmlFallback(networkModule)
-    private val sponsorBlockClient = SponsorBlockClient(networkModule)
-
-    val youtubeRepository = YouTubeRepository(
-        networkModule = networkModule,
-        pipedClient = pipedClient,
-        htmlFallback = htmlFallback,
-        sponsorBlockClient = sponsorBlockClient,
-        preferences = preferences
-    )
-
-    val downloadManager = VideoDownloadManager(
+    val networkModule = NetworkModule(
         context = application,
-        networkModule = networkModule,
-        libraryRepository = libraryRepository
+        preferIpv4Provider = { preferIpv4Flag }
     )
 
-    val playerController = PlayerController(
-        context = application,
-        youtubeRepository = youtubeRepository,
-        libraryRepository = libraryRepository,
-        preferences = preferences
-    )
+    val database: NovaPipeDatabase by lazy { NovaPipeDatabase.build(application) }
+    val libraryRepository: LocalLibraryRepository by lazy { LocalLibraryRepository(database, preferences) }
+
+    private val pipedClient by lazy { PipedApiClient(networkModule) }
+    private val htmlFallback by lazy { YouTubeHtmlFallback(networkModule) }
+    private val sponsorBlockClient by lazy { SponsorBlockClient(networkModule) }
+
+    val youtubeRepository: YouTubeRepository by lazy {
+        YouTubeRepository(
+            networkModule = networkModule,
+            pipedClient = pipedClient,
+            htmlFallback = htmlFallback,
+            sponsorBlockClient = sponsorBlockClient,
+            preferences = preferences
+        )
+    }
+
+    val downloadManager: VideoDownloadManager by lazy {
+        VideoDownloadManager(
+            context = application,
+            networkModule = networkModule,
+            libraryRepository = libraryRepository
+        )
+    }
+
+    val playerController: PlayerController by lazy {
+        PlayerController(
+            context = application,
+            youtubeRepository = youtubeRepository,
+            libraryRepository = libraryRepository,
+            preferences = preferences
+        )
+    }
 
     init {
         preferences.settingsFlow
-            .onEach { settings -> preferIpv4Flag = settings.preferIpv4 }
+            .onEach { settings ->
+                preferIpv4Flag = settings.preferIpv4
+                backgroundPlayEnabledFlag = settings.backgroundPlayEnabled
+            }
             .launchIn(appScope)
 
         appScope.launch {
-            libraryRepository.ensureWatchLaterExists()
+            runCatching { libraryRepository.ensureWatchLaterExists() }
         }
     }
 }
 
-class NovaPipeApplication : Application() {
+class NovaPipeApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .okHttpClient { container.networkModule.httpClient }
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.22)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("livetube_image_cache"))
+                    .maxSizeBytes(48L * 1024L * 1024L)
+                    .build()
+            }
+            .crossfade(150)
+            .build()
     }
 }

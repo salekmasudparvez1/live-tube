@@ -25,17 +25,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Subscriptions
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Subscriptions
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -54,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -73,11 +79,13 @@ import com.example.ui.navigation.FeedRoute
 import com.example.ui.navigation.LibraryRoute
 import com.example.ui.navigation.SearchRoute
 import com.example.ui.navigation.SettingsRoute
+import com.example.ui.navigation.SubscriptionsRoute
 import com.example.ui.screens.ChannelScreen
-import com.example.ui.screens.FeedScreen
+import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SubscriptionsScreen
 import com.example.ui.theme.NovaPipeTheme
 import com.example.ui.viewmodel.ChannelViewModel
 import com.example.ui.viewmodel.FeedViewModel
@@ -139,10 +147,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         val container = (application as NovaPipeApplication).container
         if (!isChangingConfigurations) {
-            val bgEnabled = kotlinx.coroutines.runBlocking {
-                container.preferences.current().backgroundPlayEnabled
-            }
-            container.playerController.onAppBackgrounded(bgEnabled)
+            container.playerController.onAppBackgrounded(container.backgroundPlayEnabledFlag)
         }
     }
 
@@ -239,7 +244,8 @@ private fun NovaPipeAppShell(
 
     val navItems = remember {
         listOf(
-            TopNavItem(R.string.tab_feed, Icons.Filled.Home, Icons.Outlined.Home, FeedRoute, "nav_feed"),
+            TopNavItem(R.string.tab_home, Icons.Filled.Home, Icons.Outlined.Home, FeedRoute, "nav_feed"),
+            TopNavItem(R.string.tab_subscriptions, Icons.Filled.Subscriptions, Icons.Outlined.Subscriptions, SubscriptionsRoute, "nav_subscriptions"),
             TopNavItem(R.string.tab_search, Icons.Filled.Search, Icons.Outlined.Search, SearchRoute, "nav_search"),
             TopNavItem(R.string.tab_library, Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary, LibraryRoute, "nav_library"),
             TopNavItem(R.string.tab_settings, Icons.Filled.Settings, Icons.Outlined.Settings, SettingsRoute, "nav_settings")
@@ -285,10 +291,11 @@ private fun NovaPipeAppShell(
             bottomBar = {
                 if (!useRail && !isInPipMode) {
                     Column(modifier = Modifier.navigationBarsPadding()) {
-                        if (playerState.isVisible && playerState.isMinimized) {
-                            // Mini-player renders docked above bottom navigation inside Box overlay below
-                        }
-                        NavigationBar {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            tonalElevation = 0.dp
+                        ) {
                             navItems.forEach { item ->
                                 val selected = currentDestination?.hasRoute(item.route::class) == true
                                 NavigationBarItem(
@@ -300,7 +307,23 @@ private fun NovaPipeAppShell(
                                             contentDescription = stringResource(item.labelRes)
                                         )
                                     },
-                                    label = { Text(stringResource(item.labelRes)) },
+                                    label = {
+                                        Text(
+                                            text = stringResource(item.labelRes),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    alwaysShowLabel = true,
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.onBackground,
+                                        selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                                        indicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
                                     modifier = Modifier.testTag(item.tag)
                                 )
                             }
@@ -316,7 +339,10 @@ private fun NovaPipeAppShell(
                     .padding(innerPadding)
             ) {
                 if (useRail && !isInPipMode) {
-                    NavigationRail(modifier = Modifier.navigationBarsPadding()) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        modifier = Modifier.navigationBarsPadding()
+                    ) {
                         navItems.forEach { item ->
                             val selected = currentDestination?.hasRoute(item.route::class) == true
                             NavigationRailItem(
@@ -328,7 +354,20 @@ private fun NovaPipeAppShell(
                                         contentDescription = stringResource(item.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(item.labelRes)) },
+                                label = {
+                                    Text(
+                                        text = stringResource(item.labelRes),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onBackground,
+                                    selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                                    indicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
                                 modifier = Modifier.testTag(item.tag)
                             )
                         }
@@ -342,12 +381,11 @@ private fun NovaPipeAppShell(
                     ) {
                         composable<FeedRoute> {
                             val feedState by feedVm.uiState.collectAsStateWithLifecycle()
-                            FeedScreen(
+                            HomeScreen(
                                 uiState = feedState,
-                                subscriptions = subscriptions,
-                                onSelectTab = feedVm::setTabMode,
-                                onSelectChannelFilter = feedVm::selectChannelFilter,
-                                onRefresh = feedVm::refreshCurrent,
+                                onSelectCategory = feedVm::selectCategory,
+                                onRefresh = feedVm::refreshHome,
+                                onOpenSearch = { navigateTop(SearchRoute) },
                                 onPlayVideo = playVideo,
                                 onPlayAudio = playAudio,
                                 onOpenChannel = openChannel,
@@ -356,11 +394,29 @@ private fun NovaPipeAppShell(
                                     scope.launch { snackbarHostState.showSnackbar("Saved to Watch Later") }
                                 },
                                 onShareVideo = onShareVideo,
-                                onNavigateToSearch = { navigateTop(SearchRoute) },
-                                onNavigateToSettingsBackup = { navigateTop(SettingsRoute) },
                                 onResolveQuickUrl = { input, onV, onC, onE ->
                                     feedVm.resolveQuickUrl(input, onV, onC, onE)
                                 }
+                            )
+                        }
+
+                        composable<SubscriptionsRoute> {
+                            val feedState by feedVm.uiState.collectAsStateWithLifecycle()
+                            SubscriptionsScreen(
+                                uiState = feedState,
+                                subscriptions = subscriptions,
+                                onSelectChannelFilter = feedVm::selectChannelFilter,
+                                onRefresh = feedVm::refreshSubscriptions,
+                                onOpenSearch = { navigateTop(SearchRoute) },
+                                onNavigateToSettingsBackup = { navigateTop(SettingsRoute) },
+                                onPlayVideo = playVideo,
+                                onPlayAudio = playAudio,
+                                onOpenChannel = openChannel,
+                                onWatchLater = { v ->
+                                    libraryVm.addToWatchLater(v)
+                                    scope.launch { snackbarHostState.showSnackbar("Saved to Watch Later") }
+                                },
+                                onShareVideo = onShareVideo
                             )
                         }
 

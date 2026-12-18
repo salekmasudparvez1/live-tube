@@ -14,7 +14,7 @@ import java.net.URLEncoder
 
 object YouTubeUrlParser {
     private val videoIdRegexes = listOf(
-        Regex("""(?:youtube\.com/watch\?.*?v=|youtu\.be/|youtube\.com/shorts/|youtube\.com/embed/)([a-zA-Z0-9_-]{11})"""),
+        Regex("""(?:youtube\.com/watch\?.*?v=|youtu\.be/|youtube\.com/shorts/|youtube\.com/embed/|youtube\.com/live/)([a-zA-Z0-9_-]{11})"""),
         Regex("""^([a-zA-Z0-9_-]{11})$""")
     )
     private val channelIdRegex = Regex("""youtube\.com/channel/(UC[a-zA-Z0-9_-]{18,})""")
@@ -49,26 +49,92 @@ object YouTubeUrlParser {
 class YouTubeHtmlFallback(private val networkModule: NetworkModule) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun searchYouTubeHtml(query: String): List<SearchResultItem> {
+    /**
+     * Lightweight, low-memory scanner that extracts only individual videoRenderer / channelRenderer
+     * JSON blocks from YouTube search HTML without parsing the entire 2MB+ ytInitialData DOM tree.
+     */
+    suspend fun searchYouTubeHtml(query: String, maxItems: Int = 22): List<SearchResultItem> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val html = networkModule.fetchString("https://www.youtube.com/results?search_query=$encoded&hl=en")
-        val marker = "var ytInitialData = "
-        val startIdx = html.indexOf(marker)
-        if (startIdx < 0) return emptyList()
-        val jsonStart = startIdx + marker.length
-        val jsonEnd = html.indexOf(";</script>", jsonStart).takeIf { it > jsonStart } ?: return emptyList()
-        val rawJson = html.substring(jsonStart, jsonEnd)
-        val root = json.parseToJsonElement(rawJson).jsonObject
-
         val results = mutableListOf<SearchResultItem>()
-        collectYtInitialResults(root, results)
-        return results.distinctBy {
-            when (it) {
-                is SearchResultItem.VideoResult -> "v:${it.video.id}"
-                is SearchResultItem.ChannelResult -> "c:${it.id}"
-                is SearchResultItem.PlaylistResult -> "p:${it.id}"
+        val seenKeys = HashSet<String>()
+
+        extractBlocks(html, "\"videoRenderer\":{", maxItems) { blockJson ->
+            runCatching {
+                val obj = json.parseToJsonElement(blockJson).jsonObject
+                parseVideoRenderer(obj)?.let { video ->
+                    if (seenKeys.add("v:${video.id}")) {
+                        results.add(SearchResultItem.VideoResult(video))
+                    }
+                }
             }
         }
+
+        extractBlocks(html, "\"channelRenderer\":{", 6) { blockJson ->
+            runCatching {
+                val obj = json.parseToJsonElement(blockJson).jsonObject
+                parseChannelRenderer(obj)?.let { channel ->
+                    if (seenKeys.add("c:${channel.id}")) {
+                        results.add(channel)
+                    }
+                }
+            }
+        }
+
+        return results
+    }
+
+    private inline fun extractBlocks(
+        source: String,
+        marker: String,
+        limit: Int,
+        onBlock: (String) -> Unit
+    ) {
+        var searchFrom = 0
+        var count = 0
+        while (count < limit) {
+            val idx = source.indexOf(marker, searchFrom)
+            if (idx < 0) break
+            val objStart = idx + marker.length - 1 // points at '{'
+            val objEnd = findMatchingBrace(source, objStart, maxScanChars = 24_000)
+            if (objEnd > objStart) {
+                onBlock(source.substring(objStart, objEnd + 1))
+                count++
+                searchFrom = objEnd + 1
+            } else {
+                searchFrom = objStart + 1
+            }
+        }
+    }
+
+    private fun findMatchingBrace(text: String, openIndex: Int, maxScanChars: Int): Int {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        val limit = (openIndex + maxScanChars).coerceAtMost(text.length)
+        for (i in openIndex until limit) {
+            val c = text[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (c == '\\' && inString) {
+                escaped = true
+                continue
+            }
+            if (c == '"') {
+                inString = !inString
+                continue
+            }
+            if (!inString) {
+                if (c == '{') depth++
+                else if (c == '}') {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+        }
+        return -1
     }
 
     suspend fun resolveChannelFromUrlOrHandle(urlOrHandle: String): ChannelInfo? {
@@ -101,7 +167,7 @@ class YouTubeHtmlFallback(private val networkModule: NetworkModule) {
             name = decodeHtmlEntities(title),
             avatarUrl = avatar,
             description = decodeHtmlEntities(desc),
-            videos = videos
+            videos = videos.distinctBy { it.id }
         )
     }
 
@@ -130,22 +196,6 @@ class YouTubeHtmlFallback(private val networkModule: NetworkModule) {
         }.getOrNull()
     }
 
-    private fun collectYtInitialResults(element: JsonElement, out: MutableList<SearchResultItem>) {
-        when (element) {
-            is JsonObject -> {
-                element["videoRenderer"]?.let { vr ->
-                    parseVideoRenderer(vr.jsonObject)?.let { out.add(SearchResultItem.VideoResult(it)) }
-                }
-                element["channelRenderer"]?.let { cr ->
-                    parseChannelRenderer(cr.jsonObject)?.let { out.add(it) }
-                }
-                element.values.forEach { collectYtInitialResults(it, out) }
-            }
-            is JsonArray -> element.forEach { collectYtInitialResults(it, out) }
-            else -> Unit
-        }
-    }
-
     private fun parseVideoRenderer(obj: JsonObject): VideoItem? {
         val videoId = obj["videoId"]?.jsonPrimitive?.content ?: return null
         val title = extractRunsText(obj["title"]) ?: return null
@@ -158,11 +208,16 @@ class YouTubeHtmlFallback(private val networkModule: NetworkModule) {
         val lengthText = extractSimpleOrRunsText(obj["lengthText"]).orEmpty()
         val publishedText = extractSimpleOrRunsText(obj["publishedTimeText"]).orEmpty()
         val viewCountText = extractSimpleOrRunsText(obj["viewCountText"]).orEmpty()
-        val avatarUrl = obj["channelThumbnailSupportedRenderers"]?.jsonObject
+        val isLive = lengthText.isBlank() && (
+            viewCountText.contains("watching", ignoreCase = true) ||
+                obj["badges"]?.toString()?.contains("LIVE", ignoreCase = true) == true
+            )
+        val rawAvatar = obj["channelThumbnailSupportedRenderers"]?.jsonObject
             ?.get("channelThumbnailWithLinkRenderer")?.jsonObject
             ?.get("thumbnail")?.jsonObject
             ?.get("thumbnails")?.jsonArray?.firstOrNull()?.jsonObject
             ?.get("url")?.jsonPrimitive?.content.orEmpty()
+        val avatarUrl = if (rawAvatar.startsWith("//")) "https:$rawAvatar" else rawAvatar
 
         return VideoItem(
             id = videoId,
@@ -173,7 +228,8 @@ class YouTubeHtmlFallback(private val networkModule: NetworkModule) {
             thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
             durationSeconds = parseDurationText(lengthText),
             viewsCount = parseViewsCount(viewCountText),
-            publishedText = publishedText
+            publishedText = if (isLive && publishedText.isBlank()) "Live now" else publishedText,
+            isLive = isLive
         )
     }
 

@@ -27,6 +27,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,6 +63,15 @@ data class PlayerUiState(
     val errorMessage: String? = null
 )
 
+private data class PendingMediaRequest(
+    val url: String,
+    val videoId: String,
+    val title: String,
+    val channelName: String,
+    val thumbnailUrl: String,
+    val seekMs: Long
+)
+
 class PlayerController(
     private val context: Context,
     private val youtubeRepository: YouTubeRepository,
@@ -76,6 +87,7 @@ class PlayerController(
     val mediaController: StateFlow<MediaController?> = _mediaController.asStateFlow()
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var pendingRequest: PendingMediaRequest? = null
     private var loadJob: Job? = null
     private var progressJob: Job? = null
     private var historyTickCounter = 0
@@ -93,13 +105,13 @@ class PlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            // Seamlessly fall back to YouTube Embed player if direct stream fails on older codecs/TLS
             val current = _state.value.currentVideo
             if (current != null && _state.value.engineMode == PlayerEngineMode.EXOPLAYER_NATIVE) {
                 _state.update {
                     it.copy(
                         engineMode = PlayerEngineMode.YOUTUBE_EMBED_FALLBACK,
-                        errorMessage = "Native stream errored (${error.errorCodeName}); switched to Embed player."
+                        selectedQualityLabel = "YouTube Live Embed",
+                        errorMessage = null
                     )
                 }
             } else {
@@ -108,29 +120,43 @@ class PlayerController(
         }
     }
 
-    init {
-        connectController()
-        startProgressLoop()
+    private fun ensureControllerConnected() {
+        if (_mediaController.value != null || controllerFuture != null) return
+        runCatching {
+            val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+            val future = MediaController.Builder(context, token).buildAsync()
+            controllerFuture = future
+            future.addListener(
+                {
+                    runCatching {
+                        val controller = future.get()
+                        controller.addListener(playerListener)
+                        _mediaController.value = controller
+                        pendingRequest?.let { req ->
+                            pendingRequest = null
+                            applyMediaRequest(controller, req)
+                        }
+                    }.onFailure {
+                        controllerFuture = null
+                        if (_state.value.currentVideo != null && _state.value.engineMode == PlayerEngineMode.EXOPLAYER_NATIVE) {
+                            _state.update {
+                                it.copy(
+                                    isLoading = false,
+                                    engineMode = PlayerEngineMode.YOUTUBE_EMBED_FALLBACK,
+                                    selectedQualityLabel = "YouTube Live Embed"
+                                )
+                            }
+                        }
+                    }
+                },
+                ContextCompat.getMainExecutor(context)
+            )
+        }
+        startProgressLoopIfNeeded()
     }
 
-    private fun connectController() {
-        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
-        controllerFuture = future
-        future.addListener(
-            {
-                runCatching {
-                    val controller = future.get()
-                    controller.addListener(playerListener)
-                    _mediaController.value = controller
-                }
-            },
-            ContextCompat.getMainExecutor(context)
-        )
-    }
-
-    private fun startProgressLoop() {
-        progressJob?.cancel()
+    private fun startProgressLoopIfNeeded() {
+        if (progressJob?.isActive == true) return
         progressJob = scope.launch {
             while (isActive) {
                 val ctrl = _mediaController.value
@@ -149,7 +175,6 @@ class PlayerController(
                         )
                     }
 
-                    // SponsorBlock auto-skip check
                     if (ctrl.isPlaying && st.sponsorSegments.isNotEmpty()) {
                         val posSec = pos / 1000.0
                         val hit = st.sponsorSegments.firstOrNull { seg ->
@@ -172,13 +197,12 @@ class PlayerController(
                         }
                     }
 
-                    // Persist watch position every ~4 seconds
                     historyTickCounter++
                     if (historyTickCounter >= 8 && pos > 2000L) {
                         historyTickCounter = 0
                         val vid = st.currentVideo.id
                         scope.launch(Dispatchers.IO) {
-                            libraryRepository.updateWatchPosition(vid, pos)
+                            runCatching { libraryRepository.updateWatchPosition(vid, pos) }
                         }
                     }
                 }
@@ -188,6 +212,7 @@ class PlayerController(
     }
 
     fun playVideo(video: VideoItem, audioOnly: Boolean = false) {
+        ensureControllerConnected()
         loadJob?.cancel()
         skippedSegmentUuids.clear()
         _state.update {
@@ -208,41 +233,48 @@ class PlayerController(
 
         loadJob = scope.launch {
             val settings = preferences.current()
-            val savedPosMs = libraryRepository.getSavedPositionMs(video.id)
+            val savedPosMs = runCatching { libraryRepository.getSavedPositionMs(video.id) }.getOrDefault(0L)
 
-            // Check if downloaded locally first
-            val localDownload = libraryRepository.getCompletedDownload(video.id)
+            val localDownload = runCatching { libraryRepository.getCompletedDownload(video.id) }.getOrNull()
             if (localDownload != null && File(localDownload.localPath).exists()) {
                 val meta = youtubeRepository.fetchStreamDetails(video.id, video)
                 playLocalFileInternal(localDownload, video, meta, savedPosMs)
                 return@launch
             }
 
-            // Record initial watch history
-            libraryRepository.recordWatchHistory(
-                videoId = video.id,
-                title = video.title,
-                channelName = video.channelName,
-                channelId = video.channelId,
-                thumbnailUrl = video.thumbnailUrl,
-                durationSeconds = video.durationSeconds,
-                positionMs = savedPosMs
-            )
+            launch(Dispatchers.IO) {
+                runCatching {
+                    libraryRepository.recordWatchHistory(
+                        videoId = video.id,
+                        title = video.title,
+                        channelName = video.channelName,
+                        channelId = video.channelId,
+                        thumbnailUrl = video.thumbnailUrl,
+                        durationSeconds = video.durationSeconds,
+                        positionMs = savedPosMs
+                    )
+                }
+            }
 
-            // Fetch stream details & SponsorBlock segments concurrently
-            val details = youtubeRepository.fetchStreamDetails(video.id, video)
-            val segments = youtubeRepository.fetchSponsorSegments(video.id)
+            val (details, segments) = coroutineScope {
+                val detailsDef = async { youtubeRepository.fetchStreamDetails(video.id, video) }
+                val segmentsDef = async { youtubeRepository.fetchSponsorSegments(video.id) }
+                detailsDef.await() to segmentsDef.await()
+            }
 
-            // Update history with rich channel/duration details
-            libraryRepository.recordWatchHistory(
-                videoId = details.videoId,
-                title = details.title,
-                channelName = details.channelName,
-                channelId = details.channelId,
-                thumbnailUrl = details.thumbnailUrl,
-                durationSeconds = details.durationSeconds,
-                positionMs = savedPosMs
-            )
+            launch(Dispatchers.IO) {
+                runCatching {
+                    libraryRepository.recordWatchHistory(
+                        videoId = details.videoId,
+                        title = details.title,
+                        channelName = details.channelName,
+                        channelId = details.channelId,
+                        thumbnailUrl = details.thumbnailUrl,
+                        durationSeconds = details.durationSeconds,
+                        positionMs = savedPosMs
+                    )
+                }
+            }
 
             val selectedUrl: String?
             val selectedLabel: String
@@ -258,7 +290,7 @@ class PlayerController(
                 )
                 selectedUrl = bestVideo?.url ?: details.hlsUrl
                 selectedLabel = bestVideo?.let { "${it.qualityLabel} (${if (it.mimeType.contains("mp4")) "MP4" else "WebM"})" }
-                    ?: if (details.hlsUrl != null) "HLS Auto" else "Embed"
+                    ?: if (details.hlsUrl != null) "HLS Auto" else "YouTube Player"
             }
 
             if (selectedUrl != null) {
@@ -288,7 +320,6 @@ class PlayerController(
                     )
                 }
             } else {
-                // Pause ExoPlayer and present Embed WebView fallback cleanly
                 _mediaController.value?.pause()
                 _mediaController.value?.clearMediaItems()
                 _state.update {
@@ -302,7 +333,7 @@ class PlayerController(
                         ),
                         streamDetails = details,
                         engineMode = PlayerEngineMode.YOUTUBE_EMBED_FALLBACK,
-                        selectedQualityLabel = "YouTube Embed",
+                        selectedQualityLabel = "YouTube Player",
                         sponsorSegments = segments
                     )
                 }
@@ -311,6 +342,7 @@ class PlayerController(
     }
 
     fun playOfflineDownload(download: DownloadEntity) {
+        ensureControllerConnected()
         val file = File(download.localPath)
         if (!file.exists()) {
             _state.update { it.copy(errorMessage = "Downloaded file not found on disk.") }
@@ -381,20 +413,30 @@ class PlayerController(
         thumbnailUrl: String,
         seekMs: Long
     ) {
-        val ctrl = _mediaController.value ?: return
+        val req = PendingMediaRequest(url, videoId, title, channelName, thumbnailUrl, seekMs)
+        val ctrl = _mediaController.value
+        if (ctrl == null) {
+            pendingRequest = req
+            ensureControllerConnected()
+            return
+        }
+        applyMediaRequest(ctrl, req)
+    }
+
+    private fun applyMediaRequest(ctrl: MediaController, req: PendingMediaRequest) {
         val metadata = MediaMetadata.Builder()
-            .setTitle(title)
-            .setArtist(channelName)
-            .setArtworkUri(Uri.parse(thumbnailUrl))
+            .setTitle(req.title)
+            .setArtist(req.channelName)
+            .setArtworkUri(Uri.parse(req.thumbnailUrl))
             .build()
         val mediaItem = MediaItem.Builder()
-            .setMediaId(videoId)
-            .setUri(url)
+            .setMediaId(req.videoId)
+            .setUri(req.url)
             .setMediaMetadata(metadata)
             .build()
         ctrl.setMediaItem(mediaItem)
-        if (seekMs > 2000L) {
-            ctrl.seekTo(seekMs)
+        if (req.seekMs > 2000L) {
+            ctrl.seekTo(req.seekMs)
         }
         ctrl.prepare()
         ctrl.playWhenReady = true
@@ -448,7 +490,7 @@ class PlayerController(
         _state.update {
             it.copy(
                 engineMode = PlayerEngineMode.YOUTUBE_EMBED_FALLBACK,
-                selectedQualityLabel = "YouTube Embed",
+                selectedQualityLabel = "YouTube Player",
                 errorMessage = null
             )
         }
@@ -494,6 +536,7 @@ class PlayerController(
 
     fun closePlayer() {
         loadJob?.cancel()
+        pendingRequest = null
         _mediaController.value?.stop()
         _mediaController.value?.clearMediaItems()
         _state.value = PlayerUiState()
@@ -510,7 +553,6 @@ class PlayerController(
         preferredFormat: PreferredFormat,
         preferredResolution: PreferredResolution
     ): VideoStreamOption? {
-        // Prefer muxed (audio+video) streams first for reliable single-URI ExoPlayer playback
         val muxed = streams.filter { !it.isVideoOnly }
         val pool = muxed.ifEmpty { streams }
         if (pool.isEmpty()) return null

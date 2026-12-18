@@ -6,6 +6,9 @@ import kotlinx.serialization.Serializable
 data object FeedRoute
 
 @Serializable
+data object SubscriptionsRoute
+
+@Serializable
 data object SearchRoute
 
 @Serializable

@@ -94,7 +94,7 @@ fun SearchScreen(
 
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text("Search YouTube", style = MaterialTheme.typography.headlineSmall) },
+            title = { Text("Search", style = MaterialTheme.typography.headlineSmall) },
             actions = {
                 Box {
                     IconButton(
@@ -252,12 +252,30 @@ fun SearchScreen(
                 }
             }
         } else {
+            val dedupedResults = remember(uiState.results) {
+                uiState.results.distinctBy { item ->
+                    when (item) {
+                        is SearchResultItem.VideoResult -> "v:${item.video.id}"
+                        is SearchResultItem.ChannelResult -> "c:${item.id}"
+                        is SearchResultItem.PlaylistResult -> "p:${item.id}"
+                    }
+                }
+            }
             LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(uiState.results) { item ->
+                items(
+                    items = dedupedResults,
+                    key = { item ->
+                        when (item) {
+                            is SearchResultItem.VideoResult -> "v_${item.video.id}"
+                            is SearchResultItem.ChannelResult -> "c_${item.id}"
+                            is SearchResultItem.PlaylistResult -> "p_${item.id}"
+                        }
+                    }
+                ) { item ->
                     when (item) {
                         is SearchResultItem.VideoResult -> {
                             VideoCard(
@@ -266,7 +284,8 @@ fun SearchScreen(
                                 onPlayAudio = onPlayAudio,
                                 onOpenChannel = onOpenChannel,
                                 onWatchLater = onWatchLater,
-                                onShare = onShareVideo
+                                onShare = onShareVideo,
+                                edgeToEdge = true
                             )
                         }
                         is SearchResultItem.ChannelResult -> {
@@ -277,16 +296,17 @@ fun SearchScreen(
                                 onOpenChannel = { onOpenChannel(item.id, item.name, item.avatarUrl) },
                                 onToggleSubscribe = {
                                     onToggleSubscribeChannel(item.id, item.name, item.avatarUrl, subscribed)
-                                }
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp)
                             )
                         }
                         is SearchResultItem.PlaylistResult -> {
                             PlaylistResultCard(
                                 playlist = item,
                                 onClick = {
-                                    // Trigger search for playlist title or open first match
                                     triggerSearch(item.title)
-                                }
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp)
                             )
                         }
                     }

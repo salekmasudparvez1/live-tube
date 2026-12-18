@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,11 +23,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -34,15 +36,13 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,36 +56,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.SubscriptionEntity
 import com.example.data.model.ChannelInfo
+import com.example.data.model.HomeCategory
 import com.example.data.model.VideoItem
 import com.example.ui.components.ChannelAvatar
 import com.example.ui.components.VideoCard
-import com.example.ui.viewmodel.FeedTabMode
 import com.example.ui.viewmodel.FeedUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FeedScreen(
+fun HomeScreen(
     uiState: FeedUiState,
-    subscriptions: List<SubscriptionEntity>,
-    onSelectTab: (FeedTabMode) -> Unit,
-    onSelectChannelFilter: (String?) -> Unit,
+    onSelectCategory: (HomeCategory) -> Unit,
     onRefresh: () -> Unit,
+    onOpenSearch: () -> Unit,
     onPlayVideo: (VideoItem) -> Unit,
     onPlayAudio: (VideoItem) -> Unit,
     onOpenChannel: (String, String, String) -> Unit,
     onWatchLater: (VideoItem) -> Unit,
     onShareVideo: (VideoItem) -> Unit,
-    onNavigateToSearch: () -> Unit,
-    onNavigateToSettingsBackup: () -> Unit,
     onResolveQuickUrl: (String, (VideoItem) -> Unit, (ChannelInfo) -> Unit, (String) -> Unit) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -93,126 +92,49 @@ fun FeedScreen(
     var quickUrlInput by remember { mutableStateOf("") }
     var quickUrlError by remember { mutableStateOf<String?>(null) }
 
-    val displayedVideos = remember(uiState, subscriptions) {
-        if (uiState.tabMode == FeedTabMode.TRENDING) {
-            uiState.trendingVideos
-        } else {
-            val ch = uiState.selectedChannelId
-            if (ch == null) uiState.subscriptionVideos
-            else uiState.subscriptionVideos.filter { it.channelId == ch }
-        }
-    }
-
-    val isLoading = if (uiState.tabMode == FeedTabMode.SUBSCRIPTIONS) {
-        uiState.isLoadingFeed
-    } else {
-        uiState.isLoadingTrending
-    }
+    val videos = remember(uiState.homeVideos) { uiState.homeVideos.distinctBy { it.id } }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_launcher_fg),
-                        contentDescription = stringResource(R.string.cd_app_logo),
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(MaterialTheme.shapes.small)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                }
-            },
-            actions = {
-                IconButton(
-                    onClick = { showUrlDialog = true },
-                    modifier = Modifier.testTag("feed_open_url_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Link,
-                        contentDescription = "Open YouTube URL or handle"
-                    )
-                }
-                IconButton(
-                    onClick = onRefresh,
-                    modifier = Modifier.testTag("feed_refresh_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Refresh feed"
-                    )
-                }
-            },
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.background
-            )
+        LiveTubeTopBar(
+            onOpenUrl = { showUrlDialog = true },
+            onRefresh = onRefresh,
+            onOpenSearch = onOpenSearch
         )
 
-        // Feed / Trending switcher
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
+        // YouTube-style Category Pill Strip
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SegmentedButton(
-                selected = uiState.tabMode == FeedTabMode.SUBSCRIPTIONS,
-                onClick = { onSelectTab(FeedTabMode.SUBSCRIPTIONS) },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                modifier = Modifier.testTag("tab_subscriptions_feed")
-            ) {
-                Text("Subscriptions (${subscriptions.size})")
-            }
-            SegmentedButton(
-                selected = uiState.tabMode == FeedTabMode.TRENDING,
-                onClick = { onSelectTab(FeedTabMode.TRENDING) },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                modifier = Modifier.testTag("tab_trending_feed")
-            ) {
-                Text("Trending")
+            items(HomeCategory.entries) { cat ->
+                val selected = uiState.selectedCategory == cat
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectCategory(cat) },
+                    label = {
+                        Text(
+                            text = cat.label,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.onBackground,
+                        selectedLabelColor = MaterialTheme.colorScheme.background,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        labelColor = MaterialTheme.colorScheme.onBackground
+                    ),
+                    border = null,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.testTag("home_cat_${cat.name.lowercase()}")
+                )
             }
         }
 
-        if (isLoading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-
-        if (uiState.tabMode == FeedTabMode.SUBSCRIPTIONS && subscriptions.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    FilterChip(
-                        selected = uiState.selectedChannelId == null,
-                        onClick = { onSelectChannelFilter(null) },
-                        label = { Text("All Channels") }
-                    )
-                }
-                items(subscriptions, key = { it.channelId }) { sub ->
-                    FilterChip(
-                        selected = uiState.selectedChannelId == sub.channelId,
-                        onClick = {
-                            onSelectChannelFilter(
-                                if (uiState.selectedChannelId == sub.channelId) null else sub.channelId
-                            )
-                        },
-                        leadingIcon = {
-                            ChannelAvatar(
-                                avatarUrl = sub.avatarUrl,
-                                channelName = sub.name,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                            )
-                        },
-                        label = { Text(sub.name) }
-                    )
-                }
-            }
+        if (uiState.isLoadingHome) {
+            LinearProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         uiState.errorMessage?.let { err ->
@@ -221,62 +143,65 @@ fun FeedScreen(
                 shape = MaterialTheme.shapes.small,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(12.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onRefresh) { Text("Retry") }
+                }
             }
         }
 
-        if (uiState.tabMode == FeedTabMode.SUBSCRIPTIONS && subscriptions.isEmpty()) {
-            EmptySubscriptionsCard(
-                onExploreTrending = { onSelectTab(FeedTabMode.TRENDING) },
-                onSearchChannels = onNavigateToSearch,
-                onImportBackup = onNavigateToSettingsBackup,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp)
-            )
-        } else {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val columns = if (maxWidth >= 680.dp) 2 else 1
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    if (displayedVideos.isEmpty() && !isLoading) {
-                        item(span = { GridItemSpan(columns) }) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 48.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isTablet = maxWidth >= 680.dp
+            val columns = if (isTablet) 2 else 1
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                contentPadding = if (isTablet) PaddingValues(16.dp) else PaddingValues(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 0.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 2.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                if (videos.isEmpty() && !uiState.isLoadingHome) {
+                    item(span = { GridItemSpan(columns) }) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = "No videos found. Pull or tap Refresh to check RSS & API feeds.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "Couldn't reach feed right now.",
+                                    style = MaterialTheme.typography.titleMedium
                                 )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Button(onClick = onRefresh) {
+                                    Text("Retry Feed")
+                                }
                             }
                         }
-                    } else {
-                        items(displayedVideos, key = { "${uiState.tabMode}_${it.id}" }) { video ->
-                            VideoCard(
-                                video = video,
-                                onPlay = onPlayVideo,
-                                onPlayAudio = onPlayAudio,
-                                onOpenChannel = onOpenChannel,
-                                onWatchLater = onWatchLater,
-                                onShare = onShareVideo
-                            )
-                        }
+                    }
+                } else {
+                    items(videos, key = { "home_${uiState.selectedCategory.name}_${it.id}" }) { video ->
+                        VideoCard(
+                            video = video,
+                            onPlay = onPlayVideo,
+                            onPlayAudio = onPlayAudio,
+                            onOpenChannel = onOpenChannel,
+                            onWatchLater = onWatchLater,
+                            onShare = onShareVideo,
+                            edgeToEdge = !isTablet
+                        )
                     }
                 }
             }
@@ -347,9 +272,190 @@ fun FeedScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SubscriptionsScreen(
+    uiState: FeedUiState,
+    subscriptions: List<SubscriptionEntity>,
+    onSelectChannelFilter: (String?) -> Unit,
+    onRefresh: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onNavigateToSettingsBackup: () -> Unit,
+    onPlayVideo: (VideoItem) -> Unit,
+    onPlayAudio: (VideoItem) -> Unit,
+    onOpenChannel: (String, String, String) -> Unit,
+    onWatchLater: (VideoItem) -> Unit,
+    onShareVideo: (VideoItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val videos = remember(uiState.subscriptionVideos, uiState.selectedChannelId) {
+        val list = if (uiState.selectedChannelId == null) {
+            uiState.subscriptionVideos
+        } else {
+            uiState.subscriptionVideos.filter { it.channelId == uiState.selectedChannelId }
+        }
+        list.distinctBy { it.id }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text("Subscriptions", style = MaterialTheme.typography.headlineSmall) },
+            actions = {
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh subscriptions")
+                }
+                IconButton(onClick = onOpenSearch) {
+                    Icon(Icons.Default.Search, contentDescription = "Search channels")
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+        )
+
+        if (uiState.isLoadingSubscriptions) {
+            LinearProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        if (subscriptions.isEmpty()) {
+            EmptySubscriptionsCard(
+                onSearchChannels = onOpenSearch,
+                onImportBackup = onNavigateToSettingsBackup,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+            )
+        } else {
+            // YouTube-style circular channel avatars bar
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(subscriptions, key = { it.channelId }) { sub ->
+                    val selected = uiState.selectedChannelId == sub.channelId
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .width(64.dp)
+                            .clickable {
+                                onSelectChannelFilter(if (selected) null else sub.channelId)
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else Color.Transparent
+                                )
+                                .padding(if (selected) 2.5.dp else 0.dp)
+                        ) {
+                            ChannelAvatar(
+                                avatarUrl = sub.avatarUrl,
+                                channelName = sub.name,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = sub.name,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isTablet = maxWidth >= 680.dp
+                val columns = if (isTablet) 2 else 1
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    contentPadding = if (isTablet) PaddingValues(16.dp) else PaddingValues(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 2.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(videos, key = { "sub_${it.id}" }) { video ->
+                        VideoCard(
+                            video = video,
+                            onPlay = onPlayVideo,
+                            onPlayAudio = onPlayAudio,
+                            onOpenChannel = onOpenChannel,
+                            onWatchLater = onWatchLater,
+                            onShare = onShareVideo,
+                            edgeToEdge = !isTablet
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LiveTubeTopBar(
+    onOpenUrl: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenSearch: () -> Unit
+) {
+    TopAppBar(
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary,
+                    shape = RoundedCornerShape(7.dp),
+                    modifier = Modifier.size(width = 32.dp, height = 22.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = stringResource(R.string.cd_app_logo),
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+        },
+        actions = {
+            IconButton(
+                onClick = onOpenUrl,
+                modifier = Modifier.testTag("feed_open_url_btn")
+            ) {
+                Icon(Icons.Default.Link, contentDescription = "Open YouTube URL or handle")
+            }
+            IconButton(
+                onClick = onRefresh,
+                modifier = Modifier.testTag("feed_refresh_btn")
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = "Refresh feed")
+            }
+            IconButton(
+                onClick = onOpenSearch,
+                modifier = Modifier.testTag("top_search_btn")
+            ) {
+                Icon(Icons.Default.Search, contentDescription = "Search YouTube")
+            }
+        },
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+    )
+}
+
 @Composable
 private fun EmptySubscriptionsCard(
-    onExploreTrending: () -> Unit,
     onSearchChannels: () -> Unit,
     onImportBackup: () -> Unit,
     modifier: Modifier = Modifier
@@ -371,7 +477,7 @@ private fun EmptySubscriptionsCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(170.dp)
+                        .height(160.dp)
                 )
                 Column(modifier = Modifier.padding(20.dp)) {
                     Text(
@@ -380,11 +486,11 @@ private fun EmptySubscriptionsCard(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Subscribe to YouTube channels locally via public RSS feeds, import an existing NewPipe/BravePipe JSON file, or browse Trending right away.",
+                        text = "Subscribe to YouTube channels locally via RSS feeds or import an existing NewPipe/BravePipe JSON backup.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
                     Button(
                         onClick = onSearchChannels,
                         modifier = Modifier
@@ -393,29 +499,16 @@ private fun EmptySubscriptionsCard(
                     ) {
                         Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Search YouTube Channels")
+                        Text("Find Channels")
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    OutlinedButton(
+                        onClick = onImportBackup,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        OutlinedButton(
-                            onClick = onExploreTrending,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.TrendingUp, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Trending")
-                        }
-                        OutlinedButton(
-                            onClick = onImportBackup,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Import JSON")
-                        }
+                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Import JSON Backup")
                     }
                 }
             }

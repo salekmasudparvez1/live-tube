@@ -18,69 +18,69 @@ enum class ThemeMode {
     DARK, LIGHT, SYSTEM
 }
 
-private val NovaDarkColorScheme = darkColorScheme(
-    primary = NovaCrimson,
+private val LiveTubeDarkColorScheme = darkColorScheme(
+    primary = LiveTubeRed,
     onPrimary = Color.White,
-    primaryContainer = NovaCrimsonContainer,
-    onPrimaryContainer = NovaOnCrimsonContainer,
-    secondary = NovaAmber,
-    onSecondary = ObsidianBg,
-    secondaryContainer = NovaAmberContainer,
-    onSecondaryContainer = NovaOnAmberContainer,
-    tertiary = NovaTeal,
-    onTertiary = ObsidianBg,
-    tertiaryContainer = NovaTealContainer,
-    onTertiaryContainer = Color(0xFFBDF5EA),
-    background = ObsidianBg,
-    onBackground = ObsidianOnBg,
-    surface = ObsidianSurface,
-    onSurface = ObsidianOnBg,
-    surfaceVariant = ObsidianSurfaceHigh,
-    onSurfaceVariant = ObsidianOnSurfaceVar,
-    surfaceContainerLowest = ObsidianBg,
-    surfaceContainerLow = ObsidianSurface,
-    surfaceContainer = ObsidianSurfaceHigh,
-    surfaceContainerHigh = ObsidianSurfaceHighest,
-    outline = ObsidianOutline,
-    outlineVariant = Color(0xFF23293A),
+    primaryContainer = LiveTubeRedContainer,
+    onPrimaryContainer = LiveTubeOnRedContainer,
+    secondary = LiveTubeAmber,
+    onSecondary = YtDarkBg,
+    secondaryContainer = LiveTubeAmberContainer,
+    onSecondaryContainer = LiveTubeOnAmberContainer,
+    tertiary = LiveTubeTeal,
+    onTertiary = YtDarkBg,
+    tertiaryContainer = LiveTubeTealContainer,
+    onTertiaryContainer = Color(0xFFD1E9FF),
+    background = YtDarkBg,
+    onBackground = YtDarkOnBg,
+    surface = YtDarkBg,
+    onSurface = YtDarkOnBg,
+    surfaceVariant = YtDarkSurfaceHigh,
+    onSurfaceVariant = YtDarkOnSurfaceVar,
+    surfaceContainerLowest = YtDarkBg,
+    surfaceContainerLow = YtDarkSurface,
+    surfaceContainer = YtDarkSurfaceHigh,
+    surfaceContainerHigh = YtDarkSurfaceHighest,
+    outline = YtDarkOutline,
+    outlineVariant = Color(0xFF282828),
     error = Color(0xFFFF6B6B),
     onError = Color(0xFF2D0406)
 )
 
-private val NovaLightColorScheme = lightColorScheme(
-    primary = NovaCrimsonDark,
+private val LiveTubeLightColorScheme = lightColorScheme(
+    primary = LiveTubeRedDark,
     onPrimary = Color.White,
-    primaryContainer = StudioCrimsonLightContainer,
-    onPrimaryContainer = StudioOnCrimsonLightContainer,
+    primaryContainer = YtLightRedContainer,
+    onPrimaryContainer = YtLightOnRedContainer,
     secondary = Color(0xFFCC7A00),
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFFFEDD2),
     onSecondaryContainer = Color(0xFF3E2200),
-    tertiary = Color(0xFF008774),
+    tertiary = Color(0xFF065FD4),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFCBF7EE),
-    onTertiaryContainer = Color(0xFF002A23),
-    background = StudioLightBg,
-    onBackground = StudioLightOnBg,
-    surface = StudioLightSurface,
-    onSurface = StudioLightOnBg,
-    surfaceVariant = StudioLightSurfaceHigh,
-    onSurfaceVariant = StudioLightOnSurfaceVar,
-    surfaceContainerLowest = StudioLightSurface,
-    surfaceContainerLow = StudioLightBg,
-    surfaceContainer = StudioLightSurfaceHigh,
-    surfaceContainerHigh = StudioLightSurfaceHighest,
-    outline = StudioLightOutline,
-    outlineVariant = Color(0xFFE0E5F0),
+    tertiaryContainer = Color(0xFFDCEBFF),
+    onTertiaryContainer = Color(0xFF001C3B),
+    background = YtLightBg,
+    onBackground = YtLightOnBg,
+    surface = YtLightSurface,
+    onSurface = YtLightOnBg,
+    surfaceVariant = YtLightSurfaceHigh,
+    onSurfaceVariant = YtLightOnSurfaceVar,
+    surfaceContainerLowest = YtLightSurface,
+    surfaceContainerLow = YtLightSurfaceHigh,
+    surfaceContainer = YtLightSurfaceHigh,
+    surfaceContainerHigh = YtLightSurfaceHighest,
+    outline = YtLightOutline,
+    outlineVariant = Color(0xFFE8E8E8),
     error = Color(0xFFC62828),
     onError = Color.White
 )
 
 val NovaPipeShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(18.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
     extraLarge = RoundedCornerShape(24.dp)
 )
 
@@ -101,8 +101,8 @@ fun NovaPipeTheme(
             val context = LocalContext.current
             if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        isDark -> NovaDarkColorScheme
-        else -> NovaLightColorScheme
+        isDark -> LiveTubeDarkColorScheme
+        else -> LiveTubeLightColorScheme
     }
 
     MaterialTheme(

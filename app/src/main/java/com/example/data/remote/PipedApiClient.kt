@@ -26,7 +26,7 @@ class PipedApiClient(private val networkModule: NetworkModule) {
 
     private fun instanceOrder(primaryInstance: String): List<String> {
         val cleaned = primaryInstance.trim().trimEnd('/')
-        return (listOf(cleaned) + UserSettings.DEFAULT_PIPED_INSTANCES).distinct()
+        return (listOf(cleaned) + UserSettings.DEFAULT_PIPED_INSTANCES).distinct().take(2)
     }
 
     suspend fun search(
@@ -68,7 +68,7 @@ class PipedApiClient(private val networkModule: NetworkModule) {
                 val url = "$instance/trending?region=$region"
                 val body = networkModule.fetchString(url)
                 val arr = json.parseToJsonElement(body).jsonArray
-                arr.mapNotNull { parsePipedVideoItem(it.jsonObject) }
+                arr.mapNotNull { parsePipedVideoItem(it.jsonObject) }.distinctBy { it.id }
             }
             if (result.isSuccess && result.getOrThrow().isNotEmpty()) {
                 return result.getOrThrow()

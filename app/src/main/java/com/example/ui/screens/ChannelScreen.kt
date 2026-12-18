@@ -195,14 +195,16 @@ fun ChannelScreen(
                     }
                 }
 
-                items(channel.videos, key = { it.id }) { video ->
+                val uniqueVideos = channel.videos.distinctBy { it.id }
+                items(uniqueVideos, key = { it.id }) { video ->
                     VideoCard(
                         video = video,
                         onPlay = onPlayVideo,
                         onPlayAudio = onPlayAudio,
                         onOpenChannel = { _, _, _ -> },
                         onWatchLater = onWatchLater,
-                        onShare = onShareVideo
+                        onShare = onShareVideo,
+                        edgeToEdge = true
                     )
                 }
             }

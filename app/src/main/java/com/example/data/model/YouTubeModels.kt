@@ -76,6 +76,17 @@ data class StreamDetails(
     val sourceInstance: String = ""
 )
 
+enum class HomeCategory(val label: String, val searchQuery: String) {
+    ALL("All", "popular videos today"),
+    LIVE("Live", "live stream now news music"),
+    MUSIC("Music", "official music video 2026"),
+    GAMING("Gaming", "gaming highlights walkthrough"),
+    TECH("Tech", "tech review smartphone coding"),
+    NEWS("News", "world news live update"),
+    PODCASTS("Podcasts", "tech science podcast full episode"),
+    TRENDING("Trending", "trending")
+}
+
 enum class SearchTypeFilter(val label: String, val pipedValue: String, val invidiousValue: String) {
     ALL("All", "all", "all"),
     VIDEOS("Videos", "videos", "video"),

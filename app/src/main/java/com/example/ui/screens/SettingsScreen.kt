@@ -90,7 +90,7 @@ fun SettingsScreen(
                         } ?: error("Could not write file")
                     }
                 }.onSuccess {
-                    viewModel.setBackupMessage("Full NovaPipe backup exported successfully.")
+                    viewModel.setBackupMessage("Full LiveTube backup exported successfully.")
                 }.onFailure {
                     viewModel.setBackupMessage("Export failed: ${it.message}")
                 }
@@ -393,7 +393,7 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Button(
-                            onClick = { exportFullLauncher.launch("novapipe_backup.json") },
+                            onClick = { exportFullLauncher.launch("livetube_backup.json") },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("export_full_backup_btn")
@@ -404,7 +404,7 @@ fun SettingsScreen(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
-                            onClick = { exportNewPipeLauncher.launch("novapipe_subscriptions_newpipe.json") },
+                            onClick = { exportNewPipeLauncher.launch("livetube_subscriptions_newpipe.json") },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Export Subscriptions (NewPipe/BravePipe JSON)")

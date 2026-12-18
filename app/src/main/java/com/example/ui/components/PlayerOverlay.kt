@@ -322,7 +322,7 @@ private fun YouTubeEmbedWebView(
         </head>
         <body>
           <iframe
-            src="https://www.youtube-nocookie.com/embed/$videoId?autoplay=1&playsinline=1&rel=0"
+            src="https://www.youtube.com/embed/$videoId?autoplay=1&playsinline=1&rel=0"
             allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
             allowfullscreen>
           </iframe>
@@ -349,14 +349,14 @@ private fun YouTubeEmbedWebView(
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
                 webChromeClient = WebChromeClient()
                 webViewClient = WebViewClient()
-                loadDataWithBaseURL("https://www.youtube-nocookie.com", html, "text/html", "utf-8", null)
+                loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "utf-8", null)
                 webViewRef = this
             }
         },
         update = { wv ->
             if (wv.tag != videoId) {
                 wv.tag = videoId
-                wv.loadDataWithBaseURL("https://www.youtube-nocookie.com", html, "text/html", "utf-8", null)
+                wv.loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "utf-8", null)
             }
         },
         modifier = modifier
@@ -920,7 +920,7 @@ private fun ExpandedPlayerSheet(
                     }
 
                     // Related Videos
-                    val related = details?.relatedVideos ?: emptyList()
+                    val related = (details?.relatedVideos ?: emptyList()).distinctBy { it.id }.take(15)
                     if (related.isNotEmpty()) {
                         item {
                             HorizontalDivider()
@@ -930,7 +930,7 @@ private fun ExpandedPlayerSheet(
                                 style = MaterialTheme.typography.titleLarge
                             )
                         }
-                        items(related.take(15), key = { it.id }) { item ->
+                        items(related, key = { it.id }) { item ->
                             VideoCard(
                                 video = item,
                                 onPlay = { playerController.playVideo(it) },

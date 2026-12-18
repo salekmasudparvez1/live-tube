@@ -14,7 +14,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 @Serializable
 data class NovaPipeFullBackup(
-    val app: String = "NovaPipe",
+    val app: String = "LiveTube",
     val schemaVersion: Int = 1,
     val exportedAt: Long = System.currentTimeMillis(),
     val subscriptions: List<BackupSubscription> = emptyList(),
@@ -366,7 +366,7 @@ class LocalLibraryRepository(
         val root = json.parseToJsonElement(trimmed).jsonObject
         val appField = root["app"]?.jsonPrimitive?.content
 
-        if (appField == "NovaPipe") {
+        if (appField == "NovaPipe" || appField == "LiveTube") {
             val backup = json.decodeFromString<NovaPipeFullBackup>(trimmed)
             val subEntities = backup.subscriptions.map {
                 SubscriptionEntity(
@@ -436,7 +436,7 @@ class LocalLibraryRepository(
                 subscriptionsImported = subEntities.size,
                 playlistsImported = playlistCount,
                 historyImported = backup.history.size,
-                sourceFormat = "NovaPipe Full Backup"
+                sourceFormat = "LiveTube Full Backup"
             )
         }
 
