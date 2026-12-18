@@ -1,0 +1,6 @@
+{
+  "name": "NovaPipe",
+  "description": "Privacy-focused YouTube client for Android 7+ with Conscrypt TLS, local subscriptions, SponsorBlock, background & popup playback, offline downloads, and JSON backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
