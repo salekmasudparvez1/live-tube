@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://github.com/devsmparvez/youtube-lite/sitemap.xml
+Sitemap: https://youtube-live-app.vercel.app/sitemap.xml

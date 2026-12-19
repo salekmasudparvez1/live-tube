@@ -35,6 +35,7 @@ export interface VideoStreamOption {
   bitrate: number;
   isVideoOnly: boolean;
   contentLength: number;
+  clientType?: string;
 }
 
 export interface AudioStreamOption {
@@ -44,6 +45,7 @@ export interface AudioStreamOption {
   mimeType: string;
   codec: string;
   contentLength: number;
+  clientType?: string;
 }
 
 export interface StreamDetails {

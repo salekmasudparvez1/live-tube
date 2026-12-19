@@ -35,7 +35,8 @@ export const APK_RELEASE_INFO = {
   minAndroid: 'Android 7.0 (API 24)+',
   packageId: 'com.aistudio.novapipe.mrxqzp',
   sha256: '963590c154a0fdfbcf4e6d81f17bd34fc2c4e7b78a3df65115714368b1056fce',
-  downloadUrl: 'https://devsmparvez.github.io/youtube-lite/releases/v1.0/LiveTube-v1.0.apk',
+  repoUrl: 'https://github.com/salekmasudparvez1/live-tube',
+  downloadUrl: 'https://github.com/salekmasudparvez1/live-tube/releases/latest/download/LiveTube-v1.0.apk',
   releasesPageUrl: 'https://github.com/salekmasudparvez1/live-tube/releases',
   checksumUrl: '/downloads/SHA256SUMS.txt',
   metadataUrl: '/downloads/version.json'
@@ -388,6 +389,86 @@ export interface FeedPageResponse {
   continuationToken: string | null;
 }
 
+function parseClientPipedVideo(item: any): VideoItem | null {
+  const url = String(item?.url || '');
+  const m = url.match(/(?:v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+  if (!m || !item?.title) return null;
+  const id = m[1];
+  const uploaderUrl = String(item?.uploaderUrl || '');
+  const duration = Number(item?.duration) || 0;
+  return {
+    id,
+    title: String(item.title),
+    channelName: String(item.uploaderName || 'YouTube'),
+    channelId: uploaderUrl.replace('/channel/', '').split('?')[0],
+    channelAvatarUrl: String(item.uploaderAvatar || ''),
+    thumbnailUrl: String(item.thumbnail || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`),
+    durationSeconds: Math.max(0, duration),
+    viewsCount: typeof item.views === 'number' ? item.views : -1,
+    publishedText: String(item.uploadedDate || ''),
+    isShort: Boolean(item.isShort),
+    isLive: duration < 0
+  };
+}
+
+async function clientFallbackPipedFeed(category: HomeCategory, instance: string): Promise<VideoItem[]> {
+  const queryMap: Record<HomeCategory, string> = {
+    ALL: 'popular videos today',
+    LIVE: 'live stream now',
+    MUSIC: 'official music video',
+    GAMING: 'gaming highlights',
+    TECH: 'tech review',
+    NEWS: 'world news live',
+    PODCASTS: 'podcast full episode',
+    TRENDING: 'trending'
+  };
+  const candidates = Array.from(new Set([instance, ...DEFAULT_PIPED_INSTANCES])).filter((u) =>
+    u.startsWith('https://')
+  );
+  for (const base of candidates) {
+    try {
+      const endpoint =
+        category === 'TRENDING' || category === 'ALL'
+          ? `${base.replace(/\/+$/, '')}/trending?region=US`
+          : `${base.replace(/\/+$/, '')}/search?q=${encodeURIComponent(queryMap[category])}&filter=videos`;
+      const r = await fetch(endpoint);
+      if (!r.ok) continue;
+      const data = await r.json();
+      const raw = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : [];
+      const videos = raw.map(parseClientPipedVideo).filter(Boolean) as VideoItem[];
+      if (videos.length > 0) return videos;
+    } catch {
+      // try next instance
+    }
+  }
+  return [];
+}
+
+async function clientFallbackPipedSearch(query: string, typeFilter: SearchTypeFilter, instance: string): Promise<SearchResultItem[]> {
+  const pipedFilter =
+    typeFilter === 'VIDEOS' ? 'videos' : typeFilter === 'CHANNELS' ? 'channels' : typeFilter === 'PLAYLISTS' ? 'playlists' : 'all';
+  const candidates = Array.from(new Set([instance, ...DEFAULT_PIPED_INSTANCES])).filter((u) =>
+    u.startsWith('https://')
+  );
+  for (const base of candidates) {
+    try {
+      const r = await fetch(`${base.replace(/\/+$/, '')}/search?q=${encodeURIComponent(query)}&filter=${pipedFilter}`);
+      if (!r.ok) continue;
+      const data = await r.json();
+      const items = Array.isArray(data?.items) ? data.items : [];
+      const out: SearchResultItem[] = [];
+      for (const item of items) {
+        const v = parseClientPipedVideo(item);
+        if (v) out.push({ kind: 'video', video: v });
+      }
+      if (out.length > 0) return out;
+    } catch {
+      // try next instance
+    }
+  }
+  return [];
+}
+
 export async function apiFetchFeed(
   category: HomeCategory,
   instance: string,
@@ -396,16 +477,28 @@ export async function apiFetchFeed(
 ): Promise<FeedPageResponse> {
   const params = new URLSearchParams({ category, instance, force: String(force) });
   if (continuation) params.set('continuation', continuation);
-  const r = await fetch(`/api/feed?${params.toString()}`);
-  if (!r.ok) {
-    const err = await r.json().catch(() => ({}));
-    throw new Error(err.error || 'Unable to load YouTube feed');
+  try {
+    const r = await fetch(`/api/feed?${params.toString()}`);
+    if (r.ok && (r.headers.get('content-type') || '').includes('application/json')) {
+      const data = await r.json();
+      const videos = Array.isArray(data.videos) ? data.videos : [];
+      if (videos.length > 0 || continuation) {
+        return {
+          videos,
+          continuationToken: typeof data.continuationToken === 'string' ? data.continuationToken : null
+        };
+      }
+    }
+  } catch {
+    // Fall back to browser-side Piped request below
   }
-  const data = await r.json();
-  return {
-    videos: Array.isArray(data.videos) ? data.videos : [],
-    continuationToken: typeof data.continuationToken === 'string' ? data.continuationToken : null
-  };
+  if (!continuation) {
+    const fallbackVideos = await clientFallbackPipedFeed(category, instance);
+    if (fallbackVideos.length > 0) {
+      return { videos: fallbackVideos, continuationToken: null };
+    }
+  }
+  throw new Error('Unable to load YouTube feed. Check your connection and tap Retry.');
 }
 
 export async function apiFetchSuggestions(query: string): Promise<string[]> {
@@ -430,16 +523,28 @@ export async function apiSearch(
 ): Promise<SearchPageResponse> {
   const params = new URLSearchParams({ q: query, type: typeFilter, sort: sortFilter, instance });
   if (continuation) params.set('continuation', continuation);
-  const r = await fetch(`/api/search?${params.toString()}`);
-  if (!r.ok) {
-    const err = await r.json().catch(() => ({}));
-    throw new Error(err.error || 'Search failed. Check your connection and retry.');
+  try {
+    const r = await fetch(`/api/search?${params.toString()}`);
+    if (r.ok && (r.headers.get('content-type') || '').includes('application/json')) {
+      const data = await r.json();
+      const results = Array.isArray(data.results) ? data.results : [];
+      if (results.length > 0 || continuation) {
+        return {
+          results,
+          continuationToken: typeof data.continuationToken === 'string' ? data.continuationToken : null
+        };
+      }
+    }
+  } catch {
+    // Fall back to browser-side Piped search below
   }
-  const data = await r.json();
-  return {
-    results: Array.isArray(data.results) ? data.results : [],
-    continuationToken: typeof data.continuationToken === 'string' ? data.continuationToken : null
-  };
+  if (!continuation) {
+    const fallbackResults = await clientFallbackPipedSearch(query, typeFilter, instance);
+    if (fallbackResults.length > 0) {
+      return { results: fallbackResults, continuationToken: null };
+    }
+  }
+  throw new Error('Search failed. Check your connection and retry.');
 }
 
 export async function apiResolveDirectInput(input: string): Promise<DirectInputResolution> {

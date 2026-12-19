@@ -179,6 +179,8 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     setDisliked(false);
     setDescExpanded(false);
     setNativeErrorHint(null);
+    setUseNoCookie(true);
+    setEngineMode('YOUTUBE_EMBED_FALLBACK');
     setCurrentSec(0);
     setDurationSec(video.durationSeconds || 0);
     setIsPlaying(true);
@@ -235,12 +237,25 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   };
 
   // Fallback seamlessly to YouTube Embed if native stream 403s or codec fails (BravePipe/NewPipe resilience)
-  const handleNativeError = () => {
+  const handleNativeError = useCallback(() => {
     if (engineMode === 'HTML5_NATIVE') {
       setNativeErrorHint('Switched to YouTube Embed Player automatically for smooth playback.');
+      setUseNoCookie(true);
       setEngineMode('YOUTUBE_EMBED_FALLBACK');
     }
-  };
+  }, [engineMode]);
+
+  // 4.5s stalled/buffering watchdog so native proxy never hangs on a black screen
+  useEffect(() => {
+    if (!video || engineMode !== 'HTML5_NATIVE') return;
+    const timer = window.setTimeout(() => {
+      const el = isAudioOnly ? nativeAudioRef.current : nativeVideoRef.current;
+      if (el && el.readyState < 2) {
+        handleNativeError();
+      }
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [video?.id, engineMode, isAudioOnly, selectedVideoStream?.url, selectedAudioStream?.url, handleNativeError]);
 
   // SponsorBlock check (works for both Native HTML5 and YouTube IFrame Embed via postMessage!)
   const checkSponsorBlock = useCallback(
@@ -296,6 +311,20 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       if (typeof event.data !== 'string') return;
       try {
         const data = JSON.parse(event.data);
+        // Handle YouTube IFrame API errors (Error 2, 5, 100, 101, 150, 152, 153) automatically
+        if (data?.event === 'onError') {
+          const code = Number(data.info);
+          if (engineMode === 'YOUTUBE_EMBED_FALLBACK' && useNoCookie) {
+            setNativeErrorHint(`Embed fallback (code ${code || 'blocked'}): switching to standard YouTube player…`);
+            setUseNoCookie(false);
+            setEngineMode('YOUTUBE_WEB_FALLBACK');
+          } else {
+            setNativeErrorHint(
+              `This video restricts embedded playback (code ${code || 'restricted'}). Tap "Watch on YouTube" or switch engine.`
+            );
+          }
+          return;
+        }
         if (data?.event === 'infoDelivery' && data.info) {
           if (typeof data.info.currentTime === 'number') {
             reportProgress(data.info.currentTime);
@@ -464,12 +493,20 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       ? 'https://www.youtube.com'
       : 'https://www.youtube-nocookie.com';
   const startParam = savedPositionMs > 3000 ? `&start=${Math.floor(savedPositionMs / 1000)}` : '';
-  const embedSrc = `${embedHost}/embed/${video.id}?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(
-    window.location.origin
-  )}${startParam}`;
+  // Omit strict origin param on YOUTUBE_WEB_FALLBACK to avoid Error 152-4 / 153 on Vercel & sandboxed iframes
+  const embedSrc =
+    engineMode === 'YOUTUBE_WEB_FALLBACK'
+      ? `${embedHost}/embed/${video.id}?autoplay=1&rel=0&playsinline=1&enablejsapi=1${startParam}`
+      : `${embedHost}/embed/${video.id}?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(
+          window.location.origin
+        )}${startParam}`;
 
-  const nativeVideoSrc = selectedVideoStream ? buildStreamProxyUrl(selectedVideoStream.url) : '';
-  const nativeAudioSrc = selectedAudioStream ? buildStreamProxyUrl(selectedAudioStream.url) : '';
+  const nativeVideoSrc = selectedVideoStream
+    ? buildStreamProxyUrl(selectedVideoStream.url, selectedVideoStream.clientType)
+    : '';
+  const nativeAudioSrc = selectedAudioStream
+    ? buildStreamProxyUrl(selectedAudioStream.url, selectedAudioStream.clientType)
+    : '';
 
   const engineBadge =
     isAudioOnly
@@ -516,7 +553,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
             <div className="text-sm font-semibold">Background Audio Active</div>
             <div className="text-xs text-white/75 mt-1 max-w-sm truncate">{video.title}</div>
           </div>
-          {nativeAudioSrc && engineMode === 'HTML5_NATIVE' && (
+          {nativeAudioSrc && engineMode === 'HTML5_NATIVE' ? (
             <audio
               ref={nativeAudioRef}
               src={nativeAudioSrc}
@@ -532,6 +569,16 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               }}
               onError={handleNativeError}
               className="hidden"
+            />
+          ) : (
+            <iframe
+              ref={iframeRef}
+              key={`audio_${video.id}_${embedHost}`}
+              src={embedSrc}
+              title={video.title}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              referrerPolicy="strict-origin-when-cross-origin"
+              className="absolute w-px h-px opacity-0 pointer-events-none"
             />
           )}
         </div>
@@ -558,10 +605,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       ) : (
         <iframe
           ref={iframeRef}
-          key={`${video.id}_${embedHost}_${startParam}`}
+          key={`${video.id}_${embedHost}`}
           src={embedSrc}
           title={video.title}
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
           allowFullScreen
           referrerPolicy="strict-origin-when-cross-origin"
           className="w-full h-full border-0"

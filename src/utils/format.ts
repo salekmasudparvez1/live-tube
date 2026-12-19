@@ -40,10 +40,12 @@ export function formatRelativeDate(timestampMs: number): string {
   return `${Math.floor(days / 365)}y ago`;
 }
 
-export function buildStreamProxyUrl(rawUrl: string): string {
+export function buildStreamProxyUrl(rawUrl: string, clientType?: string): string {
   if (!rawUrl) return '';
   if (rawUrl.startsWith('/api/')) return rawUrl;
-  return `/api/stream-proxy?url=${encodeURIComponent(rawUrl)}`;
+  const params = new URLSearchParams({ url: rawUrl });
+  if (clientType) params.set('client', clientType);
+  return `/api/stream-proxy?${params.toString()}`;
 }
 
 export function extractVideoChapters(description: string): Array<{ label: string; seconds: number; timeText: string }> {
