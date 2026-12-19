@@ -2115,29 +2115,68 @@ export function createApiApp() {
     void handleStreamProxy(req, res, false);
   });
 
+  app.get('/api/ytdlp/status', (_req, res) => {
+    return res.json({
+      available: false,
+      mode: 'serverless',
+      message: 'Using built-in stream downloader (install yt-dlp on a self-hosted Node server to enable server yt-dlp).'
+    });
+  });
+
   app.get('/api/proxy-download', async (req, res) => {
     const target = String(req.query.url || '');
+    const clientType = String(req.query.client || '').toUpperCase();
     const filename = String(req.query.filename || 'livetube_media.mp4').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
     if (!isAllowedMediaHost(target)) {
       return res.status(400).json({ error: 'Unsupported media host' });
     }
+    const clientUaMap: Record<string, string> = {
+      ANDROID_VR: ANDROID_VR_USER_AGENT,
+      ANDROID: `com.google.android.youtube/${ANDROID_CLIENT_VERSION} (Linux; U; Android 15) gzip`,
+      IOS: `com.google.ios.youtube/${IOS_CLIENT_VERSION} (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)`,
+      TVHTML5_SIMPLY_EMBEDDED_PLAYER:
+        'Mozilla/5.0 (Cobalt/23.lts.2.309559-gold) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      WEB: DESKTOP_USER_AGENT
+    };
+    const isMobileInnerTube =
+      clientType === 'IOS' || clientType === 'ANDROID' || clientType === 'ANDROID_VR';
+    const buildHeaders = (withOrigin: boolean): Record<string, string> => {
+      const h: Record<string, string> = {
+        'User-Agent': clientUaMap[clientType] || DESKTOP_USER_AGENT,
+        Accept: '*/*',
+        'Accept-Encoding': 'identity'
+      };
+      if (withOrigin) {
+        h.Referer = 'https://www.youtube.com/';
+        h.Origin = 'https://www.youtube.com';
+      }
+      return h;
+    };
     try {
-      const upstream = await fetchWithTimeout(
-        target,
-        { headers: { 'User-Agent': DESKTOP_USER_AGENT, Referer: 'https://www.youtube.com/' } },
-        15_000
-      );
+      const controller = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) controller.abort();
+      });
+      const sendOrigin = !isMobileInnerTube;
+      let upstream = await fetch(target, { headers: buildHeaders(sendOrigin), signal: controller.signal });
+      if (upstream.status === 403) {
+        upstream = await fetch(target, { headers: buildHeaders(!sendOrigin), signal: controller.signal });
+      }
       if (!upstream.ok || !upstream.body) {
         return res.status(upstream.status || 502).json({ error: `Upstream HTTP ${upstream.status}` });
       }
-      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      const contentType = inferMediaContentType(target, upstream.headers.get('content-type')) || 'application/octet-stream';
       const contentLength = upstream.headers.get('content-length');
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       if (contentLength) res.setHeader('Content-Length', contentLength);
       Readable.fromWeb(upstream.body as any).pipe(res);
     } catch (e: any) {
-      res.status(502).json({ error: e?.message || 'Download stream failed' });
+      if (e?.name === 'AbortError') return;
+      if (!res.headersSent) {
+        res.status(502).json({ error: e?.message || 'Download stream failed' });
+      }
     }
   });
 

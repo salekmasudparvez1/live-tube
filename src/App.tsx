@@ -74,6 +74,24 @@ import { ChannelAvatar } from './components/VideoCard';
 import { ApkDownloadModal } from './components/ApkDownloadModal';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { YouTubeSearchBar } from './components/YouTubeSearchBar';
+import {
+  StorageEstimateInfo,
+  checkYtDlpStatus,
+  clearAllOfflineBlobs,
+  deleteOfflineBlob,
+  downloadAndPersistOffline,
+  getOfflineBlob,
+  getOfflineBlobByVideoId,
+  getOfflineStorageEstimate,
+  sanitizeDownloadFilename,
+  saveBlobToDevice
+} from './services/offlineStorage';
+import {
+  LibrarySubTab,
+  buildAppUrl,
+  buildWatchUrl,
+  parseAppUrl
+} from './utils/routing';
 
 const NAV_ITEMS: Array<{ id: RouteTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', shortLabel: 'Home', icon: Home },
@@ -171,6 +189,17 @@ export function App() {
   const [playerMinimized, setPlayerMinimized] = useState(false);
   const [playerAudioOnly, setPlayerAudioOnly] = useState(false);
   const [playerSavedPosMs, setPlayerSavedPosMs] = useState(0);
+  const [offlineMediaUrl, setOfflineMediaUrl] = useState<string | null>(null);
+  const [offlineFormatLabel, setOfflineFormatLabel] = useState<string | null>(null);
+  const offlineObjectUrlRef = useRef<string | null>(null);
+
+  // Offline storage & Library tab & URL sync state
+  const [libraryTab, setLibraryTab] = useState<LibrarySubTab>('channels');
+  const [storageInfo, setStorageInfo] = useState<StorageEstimateInfo | null>(null);
+  const [ytDlpAvailable, setYtDlpAvailable] = useState(false);
+  const downloadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const isPopStateRef = useRef(false);
+  const initialHydratedRef = useRef(false);
 
   // Toast snackbar
   const [toast, setToast] = useState<string | null>(null);
@@ -355,9 +384,30 @@ export function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [activeRoute, homeCategory, loadHomeFeed, refreshSubscriptionsFeed]);
 
-  // Upsert watch history & open player
+  const setActiveOfflineBlob = useCallback((blob: Blob | null, label: string | null) => {
+    if (offlineObjectUrlRef.current) {
+      URL.revokeObjectURL(offlineObjectUrlRef.current);
+      offlineObjectUrlRef.current = null;
+    }
+    if (blob) {
+      const nextUrl = URL.createObjectURL(blob);
+      offlineObjectUrlRef.current = nextUrl;
+      setOfflineMediaUrl(nextUrl);
+      setOfflineFormatLabel(label);
+    } else {
+      setOfflineMediaUrl(null);
+      setOfflineFormatLabel(null);
+    }
+  }, []);
+
+  const refreshStorageEstimate = useCallback(async () => {
+    const est = await getOfflineStorageEstimate();
+    setStorageInfo(est);
+  }, []);
+
+  // Upsert watch history & open player (automatically checks IndexedDB for offline playback!)
   const handlePlayVideo = useCallback(
-    async (video: VideoItem, audioOnly = false) => {
+    async (video: VideoItem, audioOnly = false, offlineDownloadId?: string) => {
       const existingHistory = watchHistory.find((h) => h.videoId === video.id);
       const resumeMs =
         existingHistory &&
@@ -377,6 +427,20 @@ export function App() {
       setPlayerAudioOnly(audioOnly);
       setPlayerMinimized(false);
       setPlayerLoading(true);
+      setActiveOfflineBlob(null, null);
+
+      // Look for an offline copy stored in IndexedDB immediately
+      const storedOffline = offlineDownloadId
+        ? await getOfflineBlob(offlineDownloadId)
+        : await getOfflineBlobByVideoId(video.id, audioOnly);
+      if (storedOffline?.blob) {
+        const matchedMeta = downloads.find((d) => d.id === storedOffline.id);
+        setActiveOfflineBlob(
+          storedOffline.blob,
+          matchedMeta?.formatLabel || (storedOffline.isAudioOnly ? 'Offline Audio' : 'Offline Video')
+        );
+        setPlayerLoading(false);
+      }
 
       setWatchHistory((prev) => {
         const nextEntry: WatchHistoryEntity = {
@@ -391,6 +455,10 @@ export function App() {
         };
         return [nextEntry, ...prev.filter((h) => h.videoId !== video.id)].slice(0, 250);
       });
+
+      if (!navigator.onLine && storedOffline?.blob) {
+        return;
+      }
 
       const [detailsRes, sponsorRes] = await Promise.allSettled([
         apiFetchStreamDetails(video.id, settings.apiInstanceUrl),
@@ -421,7 +489,15 @@ export function App() {
       }
       setPlayerLoading(false);
     },
-    [currentVideo, settings.apiInstanceUrl, settings.sponsorBlockEnabled, settings.sponsorBlockCategories, watchHistory]
+    [
+      currentVideo,
+      downloads,
+      setActiveOfflineBlob,
+      settings.apiInstanceUrl,
+      settings.sponsorBlockEnabled,
+      settings.sponsorBlockCategories,
+      watchHistory
+    ]
   );
 
   const handlePlayPrevious = useCallback(() => {
@@ -676,34 +752,319 @@ export function App() {
     );
   }, []);
 
-  const handleRecordDownload = useCallback(
+  // Check yt-dlp availability and offline storage quota on startup
+  useEffect(() => {
+    void checkYtDlpStatus().then((st) => setYtDlpAvailable(st.available));
+    void refreshStorageEstimate();
+  }, [refreshStorageEstimate]);
+
+  // Hydrate initial route from browser URL (supports refreshing /watch?v=ID, /channel/ID, /results?search_query=, /feed/downloads)
+  useEffect(() => {
+    if (initialHydratedRef.current) return;
+    initialHydratedRef.current = true;
+
+    const applyParsedUrl = (parsed: ReturnType<typeof parseAppUrl>) => {
+      if (parsed.kind === 'watch') {
+        setPlayerMinimized(false);
+        const existingHist = watchHistory.find((h) => h.videoId === parsed.videoId);
+        const existingDl = downloads.find((d) => d.videoId === parsed.videoId && d.storedOffline);
+        const videoStub: VideoItem = {
+          id: parsed.videoId,
+          title: existingDl?.title || existingHist?.title || 'YouTube Video',
+          channelName: existingDl?.channelName || existingHist?.channelName || 'YouTube',
+          channelId: existingDl?.channelId || existingHist?.channelId || '',
+          thumbnailUrl: existingDl?.thumbnailUrl || existingHist?.thumbnailUrl || `https://i.ytimg.com/vi/${parsed.videoId}/hqdefault.jpg`,
+          durationSeconds: existingDl?.durationSeconds || existingHist?.durationSeconds || 0,
+          viewsCount: -1,
+          publishedText: ''
+        };
+        void handlePlayVideo(videoStub, parsed.audioOnly, existingDl?.id);
+        return;
+      }
+      setPlayerMinimized((prev) => (currentVideo ? true : prev));
+      if (parsed.kind === 'channel') {
+        void handleOpenChannel(parsed.channelId, '', '');
+      } else if (parsed.kind === 'search') {
+        if (parsed.query) {
+          void runSearch(parsed.query);
+        } else {
+          setActiveRoute('search');
+        }
+      } else if (parsed.kind === 'subscriptions') {
+        setActiveRoute('subscriptions');
+      } else if (parsed.kind === 'library') {
+        setLibraryTab(parsed.libTab);
+        setActiveRoute('library');
+      } else if (parsed.kind === 'settings') {
+        setActiveRoute('settings');
+      } else if (parsed.kind === 'auth') {
+        setActiveRoute('auth');
+      } else {
+        setHomeCategory(parsed.category);
+        setActiveRoute('home');
+      }
+    };
+
+    const initialParsed = parseAppUrl(window.location.pathname, window.location.search);
+    if (initialParsed.kind !== 'home' || initialParsed.category !== 'ALL') {
+      isPopStateRef.current = true;
+      applyParsedUrl(initialParsed);
+      window.setTimeout(() => {
+        isPopStateRef.current = false;
+      }, 0);
+    }
+
+    const onPopState = () => {
+      isPopStateRef.current = true;
+      applyParsedUrl(parseAppUrl(window.location.pathname, window.location.search));
+      window.setTimeout(() => {
+        isPopStateRef.current = false;
+      }, 0);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Keep browser address bar & document.title synced like YouTube (/watch?v=ID, /channel/ID, /results?search_query=, /feed/*)
+  useEffect(() => {
+    if (!initialHydratedRef.current) return;
+    const isExpandedWatch = Boolean(currentVideo) && !playerMinimized;
+    const targetUrl = isExpandedWatch && currentVideo
+      ? buildWatchUrl(currentVideo.id, playerAudioOnly)
+      : buildAppUrl({
+          route: activeRoute,
+          homeCategory,
+          searchQuery,
+          channelId: channelParams?.channelId,
+          libTab: libraryTab
+        });
+
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (!isPopStateRef.current && currentFull !== targetUrl) {
+      window.history.pushState({ liveTube: true }, '', targetUrl);
+    }
+
+    if (isExpandedWatch && currentVideo) {
+      const title = streamDetails?.videoId === currentVideo.id ? streamDetails.title : currentVideo.title;
+      document.title = `${title || 'Watch'} - LiveTube`;
+    } else if (activeRoute === 'channel' && channelData?.name) {
+      document.title = `${channelData.name} - LiveTube`;
+    } else if (activeRoute === 'search' && searchQuery.trim()) {
+      document.title = `${searchQuery.trim()} - LiveTube`;
+    } else if (activeRoute === 'subscriptions') {
+      document.title = 'Subscriptions - LiveTube';
+    } else if (activeRoute === 'library') {
+      document.title = libraryTab === 'downloads' ? 'Downloads - LiveTube' : 'Library - LiveTube';
+    } else if (activeRoute === 'settings') {
+      document.title = 'Settings - LiveTube';
+    } else {
+      document.title = 'LiveTube';
+    }
+  }, [
+    activeRoute,
+    homeCategory,
+    searchQuery,
+    channelParams?.channelId,
+    channelData?.name,
+    libraryTab,
+    currentVideo,
+    streamDetails,
+    playerMinimized,
+    playerAudioOnly
+  ]);
+
+  const executeOfflineDownload = useCallback(
+    async (
+      dlEntry: DownloadEntity,
+      clientType?: string,
+      useYtDlp?: boolean
+    ) => {
+      const controller = new AbortController();
+      downloadControllersRef.current.set(dlEntry.id, controller);
+      const ext = dlEntry.isAudioOnly
+        ? /webm|opus/i.test(dlEntry.mimeType) ? 'webm' : 'm4a'
+        : /webm/i.test(dlEntry.mimeType) ? 'webm' : 'mp4';
+      const filename = dlEntry.fileName || sanitizeDownloadFilename(dlEntry.title, ext);
+
+      try {
+        const result = await downloadAndPersistOffline({
+          downloadId: dlEntry.id,
+          videoId: dlEntry.videoId,
+          streamUrl: dlEntry.streamUrl,
+          mimeType: dlEntry.mimeType,
+          filename,
+          isAudioOnly: dlEntry.isAudioOnly,
+          expectedTotalBytes: dlEntry.totalBytes > 0 ? dlEntry.totalBytes : 0,
+          clientType,
+          useYtDlp,
+          signal: controller.signal,
+          onProgress: (downloadedBytes, totalBytes) => {
+            setDownloads((prev) =>
+              prev.map((d) =>
+                d.id === dlEntry.id
+                  ? { ...d, downloadedBytes, totalBytes: totalBytes || d.totalBytes, status: 'DOWNLOADING' }
+                  : d
+              )
+            );
+          }
+        });
+
+        setDownloads((prev) =>
+          prev.map((d) =>
+            d.id === dlEntry.id
+              ? {
+                  ...d,
+                  status: 'COMPLETED',
+                  storedOffline: true,
+                  engine: result.engine,
+                  mimeType: result.mimeType,
+                  totalBytes: result.sizeBytes,
+                  downloadedBytes: result.sizeBytes,
+                  fileName: filename,
+                  errorMessage: null
+                }
+              : d
+          )
+        );
+        void refreshStorageEstimate();
+        showToast(`Saved offline (${result.engine === 'yt-dlp' ? 'yt-dlp' : 'device storage'}) — ready without internet!`);
+      } catch (e: any) {
+        if (e?.name === 'AbortError') {
+          setDownloads((prev) =>
+            prev.map((d) => (d.id === dlEntry.id ? { ...d, status: 'CANCELLED', errorMessage: 'Cancelled' } : d))
+          );
+          showToast('Download cancelled');
+        } else {
+          const msg = e?.message || 'Unable to save offline';
+          setDownloads((prev) =>
+            prev.map((d) => (d.id === dlEntry.id ? { ...d, status: 'FAILED', errorMessage: msg } : d))
+          );
+          showToast(`Offline download failed: ${msg}`);
+        }
+      } finally {
+        downloadControllersRef.current.delete(dlEntry.id);
+      }
+    },
+    [refreshStorageEstimate, showToast]
+  );
+
+  const handleDownloadOffline = useCallback(
     (
       details: StreamDetails,
       url: string,
       formatLabel: string,
       mimeType: string,
       isAudioOnly: boolean,
-      contentLength: number
+      contentLength: number,
+      clientType?: string,
+      useYtDlp?: boolean
     ) => {
+      const ext = isAudioOnly
+        ? /webm|opus/i.test(mimeType) ? 'webm' : 'm4a'
+        : /webm/i.test(mimeType) ? 'webm' : 'mp4';
       const entry: DownloadEntity = {
         id: `${details.videoId}_${Date.now()}`,
         videoId: details.videoId,
         title: details.title,
         channelName: details.channelName,
+        channelId: details.channelId,
         thumbnailUrl: details.thumbnailUrl,
+        durationSeconds: details.durationSeconds,
         formatLabel,
         isAudioOnly,
         streamUrl: url,
         mimeType,
-        totalBytes: contentLength,
-        downloadedBytes: contentLength,
-        status: 'COMPLETED',
+        totalBytes: contentLength > 0 ? contentLength : 0,
+        downloadedBytes: 0,
+        status: 'DOWNLOADING',
+        storedOffline: false,
+        engine: useYtDlp ? 'yt-dlp' : 'stream',
+        fileName: sanitizeDownloadFilename(details.title, ext),
+        errorMessage: null,
         createdAt: Date.now()
       };
       setDownloads((prev) => [entry, ...prev]);
-      showToast(`Saved "${formatLabel}" link to Downloads`);
+      showToast(`Saving "${formatLabel}" for offline play…`);
+      void executeOfflineDownload(entry, clientType, useYtDlp);
+    },
+    [executeOfflineDownload, showToast]
+  );
+
+  const handleCancelDownload = useCallback((id: string) => {
+    downloadControllersRef.current.get(id)?.abort();
+  }, []);
+
+  const handleRetryDownload = useCallback(
+    (dl: DownloadEntity) => {
+      setDownloads((prev) =>
+        prev.map((d) => (d.id === dl.id ? { ...d, status: 'DOWNLOADING', downloadedBytes: 0, errorMessage: null } : d))
+      );
+      showToast(`Retrying offline save for "${dl.title.slice(0, 28)}…"`);
+      void executeOfflineDownload(dl, undefined, dl.engine === 'yt-dlp' && ytDlpAvailable);
+    },
+    [executeOfflineDownload, showToast, ytDlpAvailable]
+  );
+
+  const handleExportOfflineFile = useCallback(
+    async (dl: DownloadEntity) => {
+      const ext = dl.isAudioOnly
+        ? /webm|opus/i.test(dl.mimeType) ? 'webm' : 'm4a'
+        : /webm/i.test(dl.mimeType) ? 'webm' : 'mp4';
+      const filename = dl.fileName || sanitizeDownloadFilename(dl.title, ext);
+      const stored = await getOfflineBlob(dl.id);
+      if (stored?.blob) {
+        await saveBlobToDevice(stored.blob, filename);
+        showToast('Saved offline copy to your device downloads');
+        return;
+      }
+      if (dl.streamUrl) {
+        const a = document.createElement('a');
+        a.href = `/api/proxy-download?url=${encodeURIComponent(dl.streamUrl)}&filename=${encodeURIComponent(filename)}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        showToast('Downloading file…');
+      }
     },
     [showToast]
+  );
+
+  const handleDeleteDownload = useCallback(
+    async (id: string) => {
+      downloadControllersRef.current.get(id)?.abort();
+      setDownloads((prev) => prev.filter((d) => d.id !== id));
+      await deleteOfflineBlob(id);
+      void refreshStorageEstimate();
+      showToast('Removed offline download');
+    },
+    [refreshStorageEstimate, showToast]
+  );
+
+  const handleClearAllDownloads = useCallback(async () => {
+    downloadControllersRef.current.forEach((ctrl) => ctrl.abort());
+    downloadControllersRef.current.clear();
+    setDownloads([]);
+    await clearAllOfflineBlobs();
+    void refreshStorageEstimate();
+    showToast('Cleared all offline storage');
+  }, [refreshStorageEstimate, showToast]);
+
+  const handlePlayDownload = useCallback(
+    (dl: DownloadEntity) => {
+      const v: VideoItem = {
+        id: dl.videoId,
+        title: dl.title,
+        channelName: dl.channelName,
+        channelId: dl.channelId || '',
+        thumbnailUrl: dl.thumbnailUrl,
+        durationSeconds: dl.durationSeconds || 0,
+        viewsCount: -1,
+        publishedText: ''
+      };
+      void handlePlayVideo(v, dl.isAudioOnly, dl.storedOffline ? dl.id : undefined);
+    },
+    [handlePlayVideo]
   );
 
   const handleShare = useCallback(
@@ -835,7 +1196,10 @@ export function App() {
           <div className="px-2.5 space-y-0.5">
             <button
               type="button"
-              onClick={() => navigateTo('library')}
+              onClick={() => {
+                setLibraryTab('playlists');
+                navigateTo('library');
+              }}
               className="w-full flex items-center gap-5 px-3 py-2 rounded-xl text-[13.5px] font-medium text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface)] hover:text-[var(--lt-on-bg)]"
             >
               <Clock className="w-4 h-4 shrink-0" />
@@ -846,7 +1210,10 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => navigateTo('library')}
+              onClick={() => {
+                setLibraryTab('history');
+                navigateTo('library');
+              }}
               className="w-full flex items-center gap-5 px-3 py-2 rounded-xl text-[13.5px] font-medium text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface)] hover:text-[var(--lt-on-bg)]"
             >
               <History className="w-4 h-4 shrink-0" />
@@ -855,7 +1222,10 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => navigateTo('library')}
+              onClick={() => {
+                setLibraryTab('downloads');
+                navigateTo('library');
+              }}
               className="w-full flex items-center gap-5 px-3 py-2 rounded-xl text-[13.5px] font-medium text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface)] hover:text-[var(--lt-on-bg)]"
             >
               <Download className="w-4 h-4 shrink-0" />
@@ -1212,6 +1582,9 @@ export function App() {
               playlistItems={playlistItems}
               watchHistory={watchHistory}
               downloads={downloads}
+              activeTab={libraryTab}
+              storageInfo={storageInfo}
+              onTabChange={setLibraryTab}
               onCreatePlaylist={handleCreatePlaylist}
               onDeletePlaylist={(id) => {
                 setPlaylists((prev) => prev.filter((p) => p.id !== id || p.isDefaultWatchLater));
@@ -1234,9 +1607,12 @@ export function App() {
                 setWatchHistory([]);
                 showToast('Watch history cleared');
               }}
-              onDeleteDownload={(id) =>
-                setDownloads((prev) => prev.filter((d) => d.id !== id))
-              }
+              onDeleteDownload={handleDeleteDownload}
+              onCancelDownload={handleCancelDownload}
+              onRetryDownload={handleRetryDownload}
+              onExportOfflineFile={handleExportOfflineFile}
+              onClearAllDownloads={handleClearAllDownloads}
+              onPlayDownload={handlePlayDownload}
               onPlayVideo={(v) => handlePlayVideo(v, false)}
               onPlayAudio={(v) => handlePlayVideo(v, true)}
               onOpenChannel={handleOpenChannel}
@@ -1324,6 +1700,9 @@ export function App() {
         isMinimized={playerMinimized}
         isAudioOnly={playerAudioOnly}
         savedPositionMs={playerSavedPosMs}
+        offlineMediaUrl={offlineMediaUrl}
+        offlineFormatLabel={offlineFormatLabel}
+        ytDlpAvailable={ytDlpAvailable}
         apiInstanceUrl={settings.apiInstanceUrl}
         preferredFormat={settings.preferredFormat}
         preferredResolution={settings.defaultResolution}
@@ -1334,6 +1713,7 @@ export function App() {
         playlistItemsCountById={playlistItemsCountById}
         onMinimize={setPlayerMinimized}
         onClose={() => {
+          setActiveOfflineBlob(null, null);
           setCurrentVideo(null);
           setStreamDetails(null);
           setSponsorSegments([]);
@@ -1347,7 +1727,7 @@ export function App() {
         onUpdatePosition={handleUpdatePosition}
         onAddToPlaylist={handleAddToPlaylist}
         onCreatePlaylistAndAdd={handleCreatePlaylistAndAdd}
-        onRecordDownload={handleRecordDownload}
+        onDownloadOffline={handleDownloadOffline}
         onShare={handleShare}
       />
 

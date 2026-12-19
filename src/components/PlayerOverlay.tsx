@@ -4,6 +4,7 @@ import {
   Download,
   ExternalLink,
   Gauge,
+  HardDrive,
   Headphones,
   ListPlus,
   Loader2,
@@ -24,6 +25,7 @@ import {
   ThumbsUp,
   Volume2,
   VolumeX,
+  WifiOff,
   X
 } from 'lucide-react';
 import {
@@ -59,6 +61,9 @@ interface PlayerOverlayProps {
   isMinimized: boolean;
   isAudioOnly: boolean;
   savedPositionMs: number;
+  offlineMediaUrl?: string | null;
+  offlineFormatLabel?: string | null;
+  ytDlpAvailable?: boolean;
   apiInstanceUrl: string;
   preferredFormat: PreferredFormat;
   preferredResolution: PreferredResolution;
@@ -77,7 +82,16 @@ interface PlayerOverlayProps {
   onUpdatePosition: (videoId: string, posMs: number) => void;
   onAddToPlaylist: (playlistId: number, video: VideoItem) => void;
   onCreatePlaylistAndAdd: (name: string, video: VideoItem) => void;
-  onRecordDownload: (details: StreamDetails, url: string, formatLabel: string, mimeType: string, isAudioOnly: boolean, contentLength: number) => void;
+  onDownloadOffline: (
+    details: StreamDetails,
+    url: string,
+    formatLabel: string,
+    mimeType: string,
+    isAudioOnly: boolean,
+    contentLength: number,
+    clientType?: string,
+    useYtDlp?: boolean
+  ) => void;
   onShare: (video: VideoItem) => void;
 }
 
@@ -179,6 +193,9 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   isMinimized,
   isAudioOnly,
   savedPositionMs,
+  offlineMediaUrl,
+  offlineFormatLabel,
+  ytDlpAvailable = false,
   apiInstanceUrl,
   preferredFormat,
   preferredResolution,
@@ -197,7 +214,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   onUpdatePosition,
   onAddToPlaylist,
   onCreatePlaylistAndAdd,
-  onRecordDownload,
+  onDownloadOffline,
   onShare
 }) => {
   const [engineMode, setEngineMode] = useState<PlayerEngineMode>('YOUTUBE_EMBED_FALLBACK');
@@ -347,8 +364,11 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       setDurationSec(streamDetails.durationSeconds);
     }
 
-    // In Audio-Only mode, always prefer direct native audio stream for real PWA lock-screen play
-    if (isAudioOnly) {
+    // If playing an offline copy saved in IndexedDB, force HTML5_NATIVE immediately
+    if (offlineMediaUrl) {
+      setEngineMode('HTML5_NATIVE');
+      setAudioEngineFailed(false);
+    } else if (isAudioOnly) {
       if (ranked.length > 0) {
         setEngineMode('HTML5_NATIVE');
       } else {
@@ -359,7 +379,16 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     } else {
       setEngineMode('YOUTUBE_EMBED_FALLBACK');
     }
-  }, [streamDetails, video?.id, isAudioOnly, preferredFormat, preferredResolution]);
+  }, [streamDetails, video?.id, isAudioOnly, preferredFormat, preferredResolution, offlineMediaUrl]);
+
+  // Also switch immediately into HTML5_NATIVE when offlineMediaUrl arrives with zero network
+  useEffect(() => {
+    if (offlineMediaUrl) {
+      setEngineMode('HTML5_NATIVE');
+      setAudioEngineFailed(false);
+      setNativeErrorHint(null);
+    }
+  }, [offlineMediaUrl]);
 
   // Restore exact resume timestamp when native media loads
   const handleNativeLoadedMetadata = useCallback((el: HTMLMediaElement | null) => {
@@ -379,8 +408,15 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     el.muted = isMuted;
   }, [savedPositionMs, playbackSpeed, volume, isMuted]);
 
-  const activeAudioCandidate =
-    audioCandidates[audioCandidateIndex] || null;
+  const activeAudioCandidate: AudioCandidate | null = offlineMediaUrl
+    ? {
+        src: offlineMediaUrl,
+        mimeType: 'audio/mp4',
+        qualityLabel: offlineFormatLabel || 'Offline',
+        source: 'direct',
+        clientType: 'OFFLINE'
+      }
+    : audioCandidates[audioCandidateIndex] || null;
 
   const isBackgroundAudioActive =
     Boolean(video) &&
@@ -390,7 +426,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     isBackgroundAudioActive &&
     Boolean(activeAudioCandidate) &&
     !audioEngineFailed &&
-    (isAudioOnly ? true : engineMode === 'HTML5_NATIVE');
+    (Boolean(offlineMediaUrl) || isAudioOnly || engineMode === 'HTML5_NATIVE');
 
   // Browser-direct Piped audio rescue (bypasses server/datacenter IP 403s on Vercel!)
   const tryDirectPipedAudioFallback = useCallback(async () => {
@@ -427,15 +463,15 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
   // Trigger direct Piped audio immediately if backend returned 0 audioStreams while in Audio-Only mode
   useEffect(() => {
-    if (!video || !isAudioOnly || isLoading || !streamDetails || streamDetails.videoId !== video.id) return;
+    if (offlineMediaUrl || !video || !isAudioOnly || isLoading || !streamDetails || streamDetails.videoId !== video.id) return;
     if (audioCandidates.length === 0 && !audioDirectTried) {
       void tryDirectPipedAudioFallback();
     }
-  }, [video, isAudioOnly, isLoading, streamDetails, audioCandidates.length, audioDirectTried, tryDirectPipedAudioFallback]);
+  }, [offlineMediaUrl, video, isAudioOnly, isLoading, streamDetails, audioCandidates.length, audioDirectTried, tryDirectPipedAudioFallback]);
 
   // Advance to the next ranked audio candidate (proxy M4A -> proxy WebM -> browser-direct Piped -> embed)
   const advanceAudioCandidate = useCallback(() => {
-    if (!video) return;
+    if (!video || offlineMediaUrl) return;
     // Ignore errors from the tiny silent unlock WAV
     const el = nativeAudioRef.current;
     if (el?.getAttribute('src')?.startsWith('data:audio/wav')) return;
@@ -449,7 +485,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       return;
     }
     void tryDirectPipedAudioFallback();
-  }, [video, audioCandidateIndex, audioCandidates.length, tryDirectPipedAudioFallback]);
+  }, [video, offlineMediaUrl, audioCandidateIndex, audioCandidates.length, tryDirectPipedAudioFallback]);
 
   // Retry direct audio manually from Audio-Only fallback banner
   const handleRetryDirectAudio = useCallback(() => {
@@ -468,16 +504,17 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
   // Fallback seamlessly to YouTube Embed if native VIDEO stream 403s or codec fails
   const handleNativeVideoError = useCallback(() => {
+    if (offlineMediaUrl) return;
     if (engineMode === 'HTML5_NATIVE' && !isAudioOnly) {
       setNativeErrorHint('Switched to YouTube Embed Player automatically for smooth playback.');
       setUseNoCookie(true);
       setEngineMode('YOUTUBE_EMBED_FALLBACK');
     }
-  }, [engineMode, isAudioOnly]);
+  }, [engineMode, isAudioOnly, offlineMediaUrl]);
 
   // Watchdog for stalled native audio (advances candidate cleanly instead of silently failing!)
   useEffect(() => {
-    if (!video || !useNativeAudioHost || !activeAudioCandidate) return;
+    if (offlineMediaUrl || !video || !useNativeAudioHost || !activeAudioCandidate) return;
     const timer = window.setTimeout(() => {
       const el = nativeAudioRef.current;
       if (el && el.readyState < 2 && el.getAttribute('src') === activeAudioCandidate.src) {
@@ -485,11 +522,11 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       }
     }, 5200);
     return () => window.clearTimeout(timer);
-  }, [video?.id, useNativeAudioHost, activeAudioCandidate?.src, advanceAudioCandidate]);
+  }, [offlineMediaUrl, video?.id, useNativeAudioHost, activeAudioCandidate?.src, advanceAudioCandidate]);
 
   // 4.5s stalled/buffering watchdog for native video playback
   useEffect(() => {
-    if (!video || isAudioOnly || isMinimized || engineMode !== 'HTML5_NATIVE') return;
+    if (offlineMediaUrl || !video || isAudioOnly || isMinimized || engineMode !== 'HTML5_NATIVE') return;
     const timer = window.setTimeout(() => {
       const el = nativeVideoRef.current;
       if (el && el.readyState < 2) {
@@ -888,21 +925,24 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           window.location.origin
         )}${startParam}`;
 
-  const nativeVideoSrc = selectedVideoStream
+  const nativeVideoSrc = offlineMediaUrl
+    ? offlineMediaUrl
+    : selectedVideoStream
     ? buildStreamProxyUrl(selectedVideoStream.url, selectedVideoStream.clientType)
     : '';
   const nativeAudioSrc = activeAudioCandidate?.src || '';
 
-  const engineBadge =
-    isAudioOnly
-      ? useNativeAudioHost
-        ? `Audio · ${activeAudioCandidate?.source === 'direct' ? 'Direct' : 'Proxy'} ${/mp4/i.test(activeAudioCandidate?.mimeType || '') ? 'M4A' : 'WebM'}`
-        : 'Audio · Embed'
-      : engineMode === 'HTML5_NATIVE'
-      ? `Native Proxy${selectedVideoStream ? ` · ${selectedVideoStream.qualityLabel}` : ''}`
-      : engineMode === 'YOUTUBE_WEB_FALLBACK'
-      ? 'YouTube Embed'
-      : 'No-Cookie Embed';
+  const engineBadge = offlineMediaUrl
+    ? `Offline · ${offlineFormatLabel || 'Local'}`
+    : isAudioOnly
+    ? useNativeAudioHost
+      ? `Audio · ${activeAudioCandidate?.source === 'direct' ? 'Direct' : 'Proxy'} ${/mp4/i.test(activeAudioCandidate?.mimeType || '') ? 'M4A' : 'WebM'}`
+      : 'Audio · Embed'
+    : engineMode === 'HTML5_NATIVE'
+    ? `Native Proxy${selectedVideoStream ? ` · ${selectedVideoStream.qualityLabel}` : ''}`
+    : engineMode === 'YOUTUBE_WEB_FALLBACK'
+    ? 'YouTube Embed'
+    : 'No-Cookie Embed';
 
   const cycleEngine = () => {
     setNativeErrorHint(null);
@@ -997,10 +1037,16 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               <Headphones className="w-8 h-8" />
             </div>
             <div className="text-sm font-semibold">
-              {useNativeAudioHost ? 'Lock-Screen Audio Active' : 'Embed Audio Fallback'}
+              {offlineMediaUrl
+                ? 'Offline Audio Playing'
+                : useNativeAudioHost
+                ? 'Lock-Screen Audio Active'
+                : 'Embed Audio Fallback'}
             </div>
             <div className="text-[11px] text-white/75 mt-1 max-w-sm">
-              {useNativeAudioHost
+              {offlineMediaUrl
+                ? `Saved in Device Storage · ${offlineFormatLabel || 'Local Copy'} · Works with zero internet`
+                : useNativeAudioHost
                 ? `${activeAudioCandidate?.source === 'direct' ? 'Direct Browser Stream' : 'Proxied Stream'} · ${
                     /mp4/i.test(activeAudioCandidate?.mimeType || '') ? 'AAC / M4A' : 'Opus / WebM'
                   } · Safe for screen-off`
@@ -1826,51 +1872,113 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         </Modal>
       )}
 
-      {/* Download Options Modal */}
+      {/* Download Offline Modal */}
       {showDownloadModal && (
-        <Modal title="Download Video or Audio" onClose={() => setShowDownloadModal(false)}>
-          {videoDownloadOptions.length === 0 && audioDownloadOptions.length === 0 ? (
+        <Modal title="Save for Offline Play" onClose={() => setShowDownloadModal(false)}>
+          <div className="mb-4 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--lt-bg)] border border-[var(--lt-outline-var)] text-[11px] text-[var(--lt-on-surface-var)]">
+            <span className="inline-flex items-center gap-1.5">
+              {ytDlpAvailable ? (
+                <>
+                  <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="text-emerald-400 font-semibold">yt-dlp Ready</span>
+                  <span>· Saved to device storage</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff className="w-3.5 h-3.5 text-[var(--lt-primary)]" />
+                  <span>Stored privately in browser storage for offline play</span>
+                </>
+              )}
+            </span>
+          </div>
+
+          {videoDownloadOptions.length === 0 && audioDownloadOptions.length === 0 && !ytDlpAvailable ? (
             <p className="text-sm text-[var(--lt-on-surface-var)] leading-relaxed">
               Direct downloadable streams were not provided for this video. Try switching the fallback API instance in Settings.
             </p>
           ) : (
             <div className="space-y-4 max-h-80 overflow-y-auto pr-1">
+              {ytDlpAvailable && streamDetails && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-emerald-400">
+                    yt-dlp Server Engine
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDownloadOffline(streamDetails, '', 'MP4 (yt-dlp)', 'video/mp4', false, -1, undefined, true);
+                        setShowDownloadModal(false);
+                      }}
+                      className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 text-left"
+                    >
+                      Best Video MP4
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDownloadOffline(streamDetails, '', 'Audio M4A (yt-dlp)', 'audio/mp4', true, -1, undefined, true);
+                        setShowDownloadModal(false);
+                      }}
+                      className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 text-left"
+                    >
+                      Best Audio M4A
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {videoDownloadOptions.length > 0 && (
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-[var(--lt-on-surface-var)]">
-                    Video Streams (Muxed)
+                    Video Streams (Offline + File)
                   </div>
                   {videoDownloadOptions.map((s) => {
                     const ext = /mp4/i.test(s.mimeType) ? 'MP4' : 'WebM';
-                    const size = s.contentLength > 0 ? ` · ${formatBytes(s.contentLength)}` : '';
+                    const size = s.contentLength > 0 ? formatBytes(s.contentLength) : '';
                     return (
-                      <button
+                      <div
                         key={`dl_${s.qualityLabel}_${s.bitrate}`}
-                        type="button"
-                        onClick={() => {
-                          if (!streamDetails) return;
-                          onRecordDownload(
-                            streamDetails,
-                            s.url,
-                            `${s.qualityLabel} ${ext}`,
-                            s.mimeType,
-                            false,
-                            s.contentLength
-                          );
-                          const a = document.createElement('a');
-                          a.href = `/api/proxy-download?url=${encodeURIComponent(s.url)}&filename=${encodeURIComponent(
-                            `${streamDetails.title.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40)}.${ext.toLowerCase()}`
-                          )}`;
-                          document.body.appendChild(a);
-                          a.click();
-                          document.body.removeChild(a);
-                          setShowDownloadModal(false);
-                        }}
-                        className="w-full px-4 py-2.5 rounded-xl border border-[var(--lt-outline)] text-sm font-medium text-left hover:bg-white/10"
+                        className="flex items-center gap-2"
                       >
-                        {s.qualityLabel} {ext}
-                        {size}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!streamDetails) return;
+                            onDownloadOffline(
+                              streamDetails,
+                              s.url,
+                              `${s.qualityLabel} ${ext}`,
+                              s.mimeType,
+                              false,
+                              s.contentLength,
+                              s.clientType,
+                              false
+                            );
+                            setShowDownloadModal(false);
+                          }}
+                          className="flex-1 flex items-center justify-between px-4 py-2.5 rounded-xl border border-[var(--lt-outline)] text-sm font-medium text-left hover:bg-white/10"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <HardDrive className="w-4 h-4 text-[var(--lt-primary)]" />
+                            <span>{s.qualityLabel} {ext}</span>
+                          </span>
+                          <span className="text-xs text-[var(--lt-on-surface-var)] tabular-nums">
+                            {size || 'Save offline'}
+                          </span>
+                        </button>
+                        <a
+                          href={`/api/proxy-download?url=${encodeURIComponent(s.url)}${s.clientType ? `&client=${encodeURIComponent(s.clientType)}` : ''}&filename=${encodeURIComponent(
+                            `${(streamDetails?.title || video.title).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40)}.${ext.toLowerCase()}`
+                          )}`}
+                          title="Download raw file"
+                          aria-label="Download raw file"
+                          onClick={() => setShowDownloadModal(false)}
+                          className="w-10 h-10 rounded-xl border border-[var(--lt-outline)] flex items-center justify-center hover:bg-white/10 text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] shrink-0"
+                        >
+                          <Download className="w-4 h-4" />
+                        </a>
+                      </div>
                     );
                   })}
                 </div>
@@ -1879,39 +1987,54 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               {audioDownloadOptions.length > 0 && (
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-[var(--lt-on-surface-var)]">
-                    Audio Only
+                    Audio Only (Offline Background Play)
                   </div>
                   {audioDownloadOptions.slice(0, 4).map((aStream) => {
                     const ext = /mp4/i.test(aStream.mimeType) ? 'M4A' : 'WebM';
-                    const size = aStream.contentLength > 0 ? ` · ${formatBytes(aStream.contentLength)}` : '';
+                    const size = aStream.contentLength > 0 ? formatBytes(aStream.contentLength) : '';
                     return (
-                      <button
+                      <div
                         key={`dla_${aStream.bitrate}_${aStream.qualityLabel}`}
-                        type="button"
-                        onClick={() => {
-                          if (!streamDetails) return;
-                          onRecordDownload(
-                            streamDetails,
-                            aStream.url,
-                            `Audio ${aStream.qualityLabel}`,
-                            aStream.mimeType,
-                            true,
-                            aStream.contentLength
-                          );
-                          const a = document.createElement('a');
-                          a.href = `/api/proxy-download?url=${encodeURIComponent(aStream.url)}&filename=${encodeURIComponent(
-                            `${streamDetails.title.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40)}.${ext.toLowerCase()}`
-                          )}`;
-                          document.body.appendChild(a);
-                          a.click();
-                          document.body.removeChild(a);
-                          setShowDownloadModal(false);
-                        }}
-                        className="w-full px-4 py-2.5 rounded-xl border border-[var(--lt-outline)] text-sm font-medium text-left hover:bg-white/10"
+                        className="flex items-center gap-2"
                       >
-                        {aStream.qualityLabel} {ext}
-                        {size}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!streamDetails) return;
+                            onDownloadOffline(
+                              streamDetails,
+                              aStream.url,
+                              `Audio ${aStream.qualityLabel} ${ext}`,
+                              aStream.mimeType,
+                              true,
+                              aStream.contentLength,
+                              aStream.clientType,
+                              false
+                            );
+                            setShowDownloadModal(false);
+                          }}
+                          className="flex-1 flex items-center justify-between px-4 py-2.5 rounded-xl border border-[var(--lt-outline)] text-sm font-medium text-left hover:bg-white/10"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Headphones className="w-4 h-4 text-[var(--lt-primary)]" />
+                            <span>{aStream.qualityLabel} {ext}</span>
+                          </span>
+                          <span className="text-xs text-[var(--lt-on-surface-var)] tabular-nums">
+                            {size || 'Save offline'}
+                          </span>
+                        </button>
+                        <a
+                          href={`/api/proxy-download?url=${encodeURIComponent(aStream.url)}${aStream.clientType ? `&client=${encodeURIComponent(aStream.clientType)}` : ''}&filename=${encodeURIComponent(
+                            `${(streamDetails?.title || video.title).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40)}.${ext.toLowerCase()}`
+                          )}`}
+                          title="Download raw audio file"
+                          aria-label="Download raw audio file"
+                          onClick={() => setShowDownloadModal(false)}
+                          className="w-10 h-10 rounded-xl border border-[var(--lt-outline)] flex items-center justify-center hover:bg-white/10 text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] shrink-0"
+                        >
+                          <Download className="w-4 h-4" />
+                        </a>
+                      </div>
                     );
                   })}
                 </div>

@@ -252,7 +252,9 @@ export interface DownloadEntity {
   videoId: string;
   title: string;
   channelName: string;
+  channelId?: string;
   thumbnailUrl: string;
+  durationSeconds?: number;
   formatLabel: string;
   isAudioOnly: boolean;
   streamUrl: string;
@@ -260,6 +262,9 @@ export interface DownloadEntity {
   totalBytes: number;
   downloadedBytes: number;
   status: DownloadStatus;
+  storedOffline?: boolean;
+  engine?: 'stream' | 'yt-dlp';
+  fileName?: string;
   errorMessage?: string | null;
   createdAt: number;
 }
