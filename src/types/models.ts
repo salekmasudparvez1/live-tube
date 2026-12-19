@@ -264,6 +264,7 @@ export interface DownloadEntity {
   status: DownloadStatus;
   storedOffline?: boolean;
   engine?: 'stream' | 'yt-dlp';
+  ytdlpQuality?: string;
   fileName?: string;
   errorMessage?: string | null;
   createdAt: number;

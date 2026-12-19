@@ -191,6 +191,9 @@ export interface YtDlpStatus {
   available: boolean;
   version?: string;
   mode: 'local-yt-dlp' | 'serverless' | 'builtin';
+  hasCookies?: boolean;
+  hasProxy?: boolean;
+  binarySource?: string;
 }
 
 export async function checkYtDlpStatus(): Promise<YtDlpStatus> {
@@ -201,7 +204,10 @@ export async function checkYtDlpStatus(): Promise<YtDlpStatus> {
     return {
       available: Boolean(data.available),
       version: typeof data.version === 'string' ? data.version : undefined,
-      mode: data.mode || (data.available ? 'local-yt-dlp' : 'builtin')
+      mode: data.mode || (data.available ? 'local-yt-dlp' : 'builtin'),
+      hasCookies: Boolean(data.hasCookies),
+      hasProxy: Boolean(data.hasProxy),
+      binarySource: typeof data.binarySource === 'string' ? data.binarySource : undefined
     };
   } catch {
     return { available: false, mode: 'builtin' };
@@ -218,6 +224,7 @@ export interface DownloadOfflineOptions {
   expectedTotalBytes?: number;
   clientType?: string;
   useYtDlp?: boolean;
+  quality?: string;
   signal?: AbortSignal;
   onProgress?: (downloadedBytes: number, totalBytes: number) => void;
 }
@@ -231,7 +238,22 @@ async function fetchStreamWithProgress(
 ): Promise<{ blob: Blob; mimeType: string; sizeBytes: number }> {
   const res = await fetch(url, { signal });
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
+    let detail = `HTTP ${res.status}`;
+    try {
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const errJson = await res.json();
+        if (typeof errJson?.error === 'string' && errJson.error.trim()) {
+          detail = errJson.error.trim();
+        }
+      } else {
+        const txt = (await res.text()).trim();
+        if (txt && txt.length < 240) detail = txt;
+      }
+    } catch {
+      // keep fallback HTTP status
+    }
+    throw new Error(detail);
   }
   const contentType = res.headers.get('content-type') || fallbackMime || 'application/octet-stream';
   const headerLen = Number(res.headers.get('content-length')) || 0;
@@ -283,8 +305,14 @@ export async function downloadAndPersistOffline(
   const attempts: Array<{ url: string; engine: 'stream' | 'yt-dlp' }> = [];
 
   if (opts.useYtDlp && /^[a-zA-Z0-9_-]{11}$/.test(opts.videoId)) {
+    const q = new URLSearchParams({
+      videoId: opts.videoId,
+      audioOnly: opts.isAudioOnly ? '1' : '0',
+      filename: opts.filename
+    });
+    if (opts.quality) q.set('quality', opts.quality);
     attempts.push({
-      url: `/api/ytdlp/download?videoId=${encodeURIComponent(opts.videoId)}&audioOnly=${opts.isAudioOnly ? '1' : '0'}&filename=${encodeURIComponent(opts.filename)}`,
+      url: `/api/ytdlp/download?${q.toString()}`,
       engine: 'yt-dlp'
     });
   }

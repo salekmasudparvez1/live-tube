@@ -197,6 +197,7 @@ export function App() {
   const [libraryTab, setLibraryTab] = useState<LibrarySubTab>('channels');
   const [storageInfo, setStorageInfo] = useState<StorageEstimateInfo | null>(null);
   const [ytDlpAvailable, setYtDlpAvailable] = useState(false);
+  const [ytDlpVersion, setYtDlpVersion] = useState<string | undefined>(undefined);
   const downloadControllersRef = useRef<Map<string, AbortController>>(new Map());
   const isPopStateRef = useRef(false);
   const initialHydratedRef = useRef(false);
@@ -754,7 +755,10 @@ export function App() {
 
   // Check yt-dlp availability and offline storage quota on startup
   useEffect(() => {
-    void checkYtDlpStatus().then((st) => setYtDlpAvailable(st.available));
+    void checkYtDlpStatus().then((st) => {
+      setYtDlpAvailable(st.available);
+      setYtDlpVersion(st.version);
+    });
     void refreshStorageEstimate();
   }, [refreshStorageEstimate]);
 
@@ -898,6 +902,7 @@ export function App() {
           expectedTotalBytes: dlEntry.totalBytes > 0 ? dlEntry.totalBytes : 0,
           clientType,
           useYtDlp,
+          quality: dlEntry.ytdlpQuality,
           signal: controller.signal,
           onProgress: (downloadedBytes, totalBytes) => {
             setDownloads((prev) =>
@@ -958,7 +963,8 @@ export function App() {
       isAudioOnly: boolean,
       contentLength: number,
       clientType?: string,
-      useYtDlp?: boolean
+      useYtDlp?: boolean,
+      ytdlpQuality?: string
     ) => {
       const ext = isAudioOnly
         ? /webm|opus/i.test(mimeType) ? 'webm' : 'm4a'
@@ -980,6 +986,7 @@ export function App() {
         status: 'DOWNLOADING',
         storedOffline: false,
         engine: useYtDlp ? 'yt-dlp' : 'stream',
+        ytdlpQuality,
         fileName: sanitizeDownloadFilename(details.title, ext),
         errorMessage: null,
         createdAt: Date.now()
@@ -1018,6 +1025,21 @@ export function App() {
         showToast('Saved offline copy to your device downloads');
         return;
       }
+      if (dl.engine === 'yt-dlp' && ytDlpAvailable) {
+        const q = new URLSearchParams({
+          videoId: dl.videoId,
+          audioOnly: dl.isAudioOnly ? '1' : '0',
+          filename
+        });
+        if (dl.ytdlpQuality) q.set('quality', dl.ytdlpQuality);
+        const a = document.createElement('a');
+        a.href = `/api/ytdlp/download?${q.toString()}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        showToast('Downloading file via yt-dlp…');
+        return;
+      }
       if (dl.streamUrl) {
         const a = document.createElement('a');
         a.href = `/api/proxy-download?url=${encodeURIComponent(dl.streamUrl)}&filename=${encodeURIComponent(filename)}`;
@@ -1027,7 +1049,7 @@ export function App() {
         showToast('Downloading file…');
       }
     },
-    [showToast]
+    [showToast, ytDlpAvailable]
   );
 
   const handleDeleteDownload = useCallback(
@@ -1703,6 +1725,7 @@ export function App() {
         offlineMediaUrl={offlineMediaUrl}
         offlineFormatLabel={offlineFormatLabel}
         ytDlpAvailable={ytDlpAvailable}
+        ytDlpVersion={ytDlpVersion}
         apiInstanceUrl={settings.apiInstanceUrl}
         preferredFormat={settings.preferredFormat}
         preferredResolution={settings.defaultResolution}

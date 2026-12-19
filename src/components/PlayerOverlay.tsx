@@ -64,6 +64,7 @@ interface PlayerOverlayProps {
   offlineMediaUrl?: string | null;
   offlineFormatLabel?: string | null;
   ytDlpAvailable?: boolean;
+  ytDlpVersion?: string;
   apiInstanceUrl: string;
   preferredFormat: PreferredFormat;
   preferredResolution: PreferredResolution;
@@ -90,7 +91,8 @@ interface PlayerOverlayProps {
     isAudioOnly: boolean,
     contentLength: number,
     clientType?: string,
-    useYtDlp?: boolean
+    useYtDlp?: boolean,
+    ytdlpQuality?: string
   ) => void;
   onShare: (video: VideoItem) => void;
 }
@@ -196,6 +198,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   offlineMediaUrl,
   offlineFormatLabel,
   ytDlpAvailable = false,
+  ytDlpVersion,
   apiInstanceUrl,
   preferredFormat,
   preferredResolution,
@@ -1880,7 +1883,9 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               {ytDlpAvailable ? (
                 <>
                   <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="text-emerald-400 font-semibold">yt-dlp Ready</span>
+                  <span className="text-emerald-400 font-semibold">
+                    yt-dlp {ytDlpVersion ? `v${ytDlpVersion}` : 'Ready'}
+                  </span>
                   <span>· Saved to device storage</span>
                 </>
               ) : (
@@ -1894,36 +1899,91 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
           {videoDownloadOptions.length === 0 && audioDownloadOptions.length === 0 && !ytDlpAvailable ? (
             <p className="text-sm text-[var(--lt-on-surface-var)] leading-relaxed">
-              Direct downloadable streams were not provided for this video. Try switching the fallback API instance in Settings.
+              Direct downloadable streams were not provided for this video, and yt-dlp is unavailable on this deployment. Run LiveTube locally with Node.js to download directly with yt-dlp.
             </p>
           ) : (
             <div className="space-y-4 max-h-80 overflow-y-auto pr-1">
-              {ytDlpAvailable && streamDetails && (
+              {ytDlpAvailable && (
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-emerald-400">
-                    yt-dlp Server Engine
+                    yt-dlp Engine (Offline + File)
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDownloadOffline(streamDetails, '', 'MP4 (yt-dlp)', 'video/mp4', false, -1, undefined, true);
-                        setShowDownloadModal(false);
-                      }}
-                      className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 text-left"
-                    >
-                      Best Video MP4
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDownloadOffline(streamDetails, '', 'Audio M4A (yt-dlp)', 'audio/mp4', true, -1, undefined, true);
-                        setShowDownloadModal(false);
-                      }}
-                      className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 text-left"
-                    >
-                      Best Audio M4A
-                    </button>
+                  <div className="space-y-1.5">
+                    {([
+                      { key: '1080', label: '1080p Full HD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
+                      { key: '720', label: '720p HD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
+                      { key: '480', label: '480p SD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
+                      { key: '360', label: '360p Compact MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
+                      { key: 'audio_m4a', label: 'Audio Best M4A', mime: 'audio/mp4', audio: true, ext: 'm4a' },
+                      { key: 'audio_opus', label: 'Audio Opus WebM', mime: 'audio/webm', audio: true, ext: 'webm' }
+                    ] as const).map((opt) => {
+                      const targetDetails: StreamDetails = streamDetails || {
+                        videoId: video.id,
+                        title: video.title,
+                        description: video.description || '',
+                        channelName: video.channelName,
+                        channelId: video.channelId,
+                        channelAvatarUrl: video.channelAvatarUrl || '',
+                        subscriberCount: 0,
+                        viewsCount: video.viewsCount,
+                        likesCount: 0,
+                        durationSeconds: video.durationSeconds,
+                        uploadDate: video.publishedText,
+                        thumbnailUrl: video.thumbnailUrl,
+                        videoStreams: [],
+                        audioStreams: [],
+                        relatedVideos: [],
+                        sourceInstance: 'yt-dlp',
+                        requiresSignIn: false
+                      };
+                      const safeTitle = (targetDetails.title || video.id)
+                        .replace(/[^a-zA-Z0-9._-]/g, '_')
+                        .slice(0, 40);
+                      const fileHref = `/api/ytdlp/download?videoId=${encodeURIComponent(video.id)}&quality=${opt.key}&audioOnly=${opt.audio ? '1' : '0'}&filename=${encodeURIComponent(`${safeTitle}.${opt.ext}`)}`;
+                      return (
+                        <div key={opt.key} className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDownloadOffline(
+                                targetDetails,
+                                '',
+                                `${opt.label} (yt-dlp)`,
+                                opt.mime,
+                                opt.audio,
+                                -1,
+                                undefined,
+                                true,
+                                opt.key
+                              );
+                              setShowDownloadModal(false);
+                            }}
+                            className="flex-1 flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/22 text-left"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              {opt.audio ? (
+                                <Headphones className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
+                              )}
+                              <span>{opt.label}</span>
+                            </span>
+                            <span className="text-[11px] text-emerald-300/80 font-medium">
+                              Save offline
+                            </span>
+                          </button>
+                          <a
+                            href={fileHref}
+                            title={`Download ${opt.label} file`}
+                            aria-label={`Download ${opt.label} file`}
+                            onClick={() => setShowDownloadModal(false)}
+                            className="w-10 h-10 rounded-xl border border-emerald-500/35 bg-emerald-500/10 flex items-center justify-center hover:bg-emerald-500/20 text-emerald-300 shrink-0"
+                          >
+                            <Download className="w-4 h-4" />
+                          </a>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
