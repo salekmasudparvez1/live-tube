@@ -65,6 +65,8 @@ interface PlayerOverlayProps {
   offlineFormatLabel?: string | null;
   ytDlpAvailable?: boolean;
   ytDlpVersion?: string;
+  ytDlpMode?: 'local-bridge' | 'local-yt-dlp' | 'serverless' | 'builtin';
+  ytDlpBaseUrl?: string;
   apiInstanceUrl: string;
   preferredFormat: PreferredFormat;
   preferredResolution: PreferredResolution;
@@ -199,6 +201,8 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   offlineFormatLabel,
   ytDlpAvailable = false,
   ytDlpVersion,
+  ytDlpMode,
+  ytDlpBaseUrl = '',
   apiInstanceUrl,
   preferredFormat,
   preferredResolution,
@@ -1878,35 +1882,42 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       {/* Download Offline Modal */}
       {showDownloadModal && (
         <Modal title="Save for Offline Play" onClose={() => setShowDownloadModal(false)}>
-          <div className="mb-4 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--lt-bg)] border border-[var(--lt-outline-var)] text-[11px] text-[var(--lt-on-surface-var)]">
-            <span className="inline-flex items-center gap-1.5">
+          <div className="mb-4 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--lt-surface-high)] text-[11px] text-[var(--lt-on-surface-var)]">
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
               {ytDlpAvailable ? (
                 <>
-                  <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="text-emerald-400 font-semibold">
-                    yt-dlp {ytDlpVersion ? `v${ytDlpVersion}` : 'Ready'}
+                  <HardDrive className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span className="text-emerald-500 font-semibold">
+                    {ytDlpMode === 'local-bridge' ? 'Local Bridge' : 'yt-dlp'} {ytDlpVersion ? `v${ytDlpVersion}` : 'Ready'}
                   </span>
-                  <span>· Saved to device storage</span>
+                  <span className="truncate">· Saved to device storage</span>
                 </>
               ) : (
                 <>
-                  <WifiOff className="w-3.5 h-3.5 text-[var(--lt-primary)]" />
+                  <WifiOff className="w-3.5 h-3.5 text-[var(--lt-primary)] shrink-0" />
                   <span>Stored privately in browser storage for offline play</span>
                 </>
               )}
             </span>
+            <a
+              href="/downloads/livetube-local-bridge.mjs"
+              download="livetube-local-bridge.mjs"
+              className="text-[var(--lt-tertiary)] font-semibold hover:underline whitespace-nowrap shrink-0"
+            >
+              Get local bridge
+            </a>
           </div>
 
           {videoDownloadOptions.length === 0 && audioDownloadOptions.length === 0 && !ytDlpAvailable ? (
             <p className="text-sm text-[var(--lt-on-surface-var)] leading-relaxed">
-              Direct downloadable streams were not provided for this video, and yt-dlp is unavailable on this deployment. Run LiveTube locally with Node.js to download directly with yt-dlp.
+              Direct downloadable streams were not provided for this video, and yt-dlp is unavailable on this deployment. Download the local bridge above (or run <span className="font-mono-num text-[var(--lt-on-bg)]">npm run local</span>) to download directly with yt-dlp on your own IP.
             </p>
           ) : (
             <div className="space-y-4 max-h-80 overflow-y-auto pr-1">
               {ytDlpAvailable && (
                 <div className="space-y-2">
-                  <div className="text-xs font-semibold text-emerald-400">
-                    yt-dlp Engine (Offline + File)
+                  <div className="text-xs font-semibold text-emerald-500">
+                    {ytDlpMode === 'local-bridge' ? 'Local PC yt-dlp Bridge' : 'yt-dlp Engine (Offline + File)'}
                   </div>
                   <div className="space-y-1.5">
                     {([
@@ -1939,7 +1950,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
                       const safeTitle = (targetDetails.title || video.id)
                         .replace(/[^a-zA-Z0-9._-]/g, '_')
                         .slice(0, 40);
-                      const fileHref = `/api/ytdlp/download?videoId=${encodeURIComponent(video.id)}&quality=${opt.key}&audioOnly=${opt.audio ? '1' : '0'}&filename=${encodeURIComponent(`${safeTitle}.${opt.ext}`)}`;
+                      const fileHref = `${ytDlpBaseUrl.replace(/\/+$/, '')}/api/ytdlp/download?videoId=${encodeURIComponent(video.id)}&quality=${opt.key}&audioOnly=${opt.audio ? '1' : '0'}&filename=${encodeURIComponent(`${safeTitle}.${opt.ext}`)}`;
                       return (
                         <div key={opt.key} className="flex items-center gap-2">
                           <button

@@ -62,6 +62,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   backgroundPlayEnabled: true,
   preferIpv4: true,
   apiInstanceUrl: DEFAULT_PIPED_INSTANCES[0],
+  localBridgeUrl: 'http://127.0.0.1:3847',
   themeMode: 'DARK',
   autoPlayNext: true
 };

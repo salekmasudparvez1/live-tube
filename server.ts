@@ -80,11 +80,39 @@ async function detectYtDlp(): Promise<YtDlpStatusInfo> {
   return cachedYtDlp;
 }
 
+let tempCookiesFile: string | null = null;
+
 function getOptionalCookiesPath(): string | undefined {
   const p = process.env.YTDLP_COOKIES_PATH?.trim();
-  if (!p) return undefined;
-  return fs.existsSync(p) ? p : undefined;
+  if (p && fs.existsSync(p)) return p;
+
+  if (tempCookiesFile && fs.existsSync(tempCookiesFile)) return tempCookiesFile;
+  const b64 = process.env.YTDLP_COOKIES_BASE64?.trim();
+  if (b64) {
+    try {
+      const decoded = Buffer.from(b64, 'base64').toString('utf8');
+      if (decoded.trim()) {
+        const dest = path.join(os.tmpdir(), `livetube_cookies_${process.pid}.txt`);
+        fs.writeFileSync(dest, decoded, { mode: 0o600 });
+        tempCookiesFile = dest;
+        return dest;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
+
+process.on('exit', () => {
+  if (tempCookiesFile) {
+    try {
+      fs.rmSync(tempCookiesFile, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+});
 
 function getOptionalProxy(): string | undefined {
   const p = process.env.YTDLP_PROXY?.trim();
@@ -252,6 +280,17 @@ function cleanupTempFiles(prefix: string) {
 
 async function createServer() {
   const app = express();
+
+  // Serve downloadable local yt-dlp bridge files as clean attachments in local & preview mode
+  app.use('/downloads', (req, res, next) => {
+    if (/\.(mjs|bat|sh|apk)$/i.test(req.path)) {
+      const base = path.basename(req.path).replace(/[^a-zA-Z0-9._-]/g, '_');
+      res.setHeader('Content-Disposition', `attachment; filename="${base}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Type', 'application/octet-stream');
+    }
+    next();
+  });
 
   // Real yt-dlp integration (uses ./bin/yt-dlp, YTDLP_PATH, or system yt-dlp).
   // Kept strictly in server.ts so Vercel serverless api/index.ts remains 100% pure.

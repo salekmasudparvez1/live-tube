@@ -135,11 +135,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
     <div className="flex flex-col min-h-full">
       {/* Sticky YouTube-style Category Filter Bar with edge fades & scroll arrows */}
       <div
-        className={`sticky z-20 bg-[var(--lt-bg)]/95 backdrop-blur-md border-b border-[var(--lt-outline-var)]/60 transition-[top] duration-200 ${
+        className={`sticky z-20 bg-[var(--lt-bg)]/95 backdrop-blur-md transition-[top] duration-200 ${
           headerHidden ? 'top-0 md:top-14' : 'top-14'
         }`}
       >
-        <div className="relative flex items-center px-4 sm:px-6 py-2.5">
+        <div className="relative flex items-center px-4 sm:px-6 py-3">
           {/* Left fade + arrow button */}
           {canScrollLeft && (
             <div className="hidden sm:flex items-center absolute left-4 top-0 bottom-0 pr-6 z-10 bg-gradient-to-r from-[var(--lt-bg)] via-[var(--lt-bg)]/90 to-transparent pointer-events-none">
@@ -227,26 +227,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         {/* Subscribed Channels FIRST on Home ("ALL" tab) */}
         {showSubscribedFirst && (uniqueSubscribedVideos.length > 0 || isLoadingSubscriptions) && (
-          <section className="mb-8">
+          <section className="mb-10">
             <div className="flex items-center justify-between gap-3 mb-4">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-[var(--lt-primary)]/12 text-[var(--lt-primary)] flex items-center justify-center shrink-0">
-                  <PlaySquare className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-base sm:text-lg font-display font-bold text-[var(--lt-on-bg)] leading-tight truncate">
-                    From your subscriptions
-                  </h2>
-                  <p className="text-[11.5px] text-[var(--lt-on-surface-var)] truncate">
-                    Latest uploads from {subscriptions.length} subscribed {subscriptions.length === 1 ? 'channel' : 'channels'}
-                  </p>
-                </div>
+              <div className="min-w-0">
+                <h2 className="text-lg font-bold text-[var(--lt-on-bg)] leading-tight truncate">
+                  From your subscriptions
+                </h2>
+                <p className="text-xs text-[var(--lt-on-surface-var)] mt-0.5 truncate">
+                  Latest uploads · {subscriptions.length} {subscriptions.length === 1 ? 'channel' : 'channels'}
+                </p>
               </div>
               {onOpenSubscriptions && (
                 <button
                   type="button"
                   onClick={onOpenSubscriptions}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)] whitespace-nowrap shrink-0 transition-colors"
+                  className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full hover:bg-[var(--lt-surface-high)] text-xs font-semibold text-[var(--lt-tertiary)] whitespace-nowrap shrink-0 transition-colors"
                 >
                   <span>View all</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -308,11 +303,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
         ) : uniqueVideos.length > 0 ? (
           <>
             {showSubscribedFirst && uniqueSubscribedVideos.length > 0 && (
-              <h2 className="text-base sm:text-lg font-display font-bold text-[var(--lt-on-bg)] mb-4">
+              <h2 className="text-lg font-bold text-[var(--lt-on-bg)] mb-4">
                 Recommended for you
               </h2>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-9">
               {uniqueVideos.map((video) => (
                 <VideoCard
                   key={`${selectedCategory}_${video.id}`}

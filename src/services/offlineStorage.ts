@@ -190,13 +190,42 @@ export async function saveBlobToDevice(blob: Blob, filename: string): Promise<vo
 export interface YtDlpStatus {
   available: boolean;
   version?: string;
-  mode: 'local-yt-dlp' | 'serverless' | 'builtin';
+  mode: 'local-bridge' | 'local-yt-dlp' | 'serverless' | 'builtin';
+  baseUrl?: string;
   hasCookies?: boolean;
   hasProxy?: boolean;
   binarySource?: string;
 }
 
-export async function checkYtDlpStatus(): Promise<YtDlpStatus> {
+export async function checkLocalBridgeStatus(bridgeUrl: string): Promise<YtDlpStatus> {
+  const clean = (bridgeUrl || '').trim().replace(/\/+$/, '');
+  if (!clean) return { available: false, mode: 'builtin' };
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 1600);
+  try {
+    const r = await fetch(`${clean}/api/ytdlp/status`, { signal: ctrl.signal });
+    if (!r.ok) return { available: false, mode: 'builtin' };
+    const data = await r.json();
+    if (!data?.available) return { available: false, mode: 'builtin' };
+    return {
+      available: true,
+      version: typeof data.version === 'string' ? data.version : undefined,
+      mode: 'local-bridge',
+      baseUrl: clean
+    };
+  } catch {
+    return { available: false, mode: 'builtin' };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function checkYtDlpStatus(localBridgeUrl?: string): Promise<YtDlpStatus> {
+  // Prefer user's own local yt-dlp bridge when running (bypasses cloud IP bot-check!)
+  if (localBridgeUrl) {
+    const bridge = await checkLocalBridgeStatus(localBridgeUrl);
+    if (bridge.available) return bridge;
+  }
   try {
     const r = await fetch('/api/ytdlp/status');
     if (!r.ok) return { available: false, mode: 'builtin' };
@@ -205,6 +234,7 @@ export async function checkYtDlpStatus(): Promise<YtDlpStatus> {
       available: Boolean(data.available),
       version: typeof data.version === 'string' ? data.version : undefined,
       mode: data.mode || (data.available ? 'local-yt-dlp' : 'builtin'),
+      baseUrl: '',
       hasCookies: Boolean(data.hasCookies),
       hasProxy: Boolean(data.hasProxy),
       binarySource: typeof data.binarySource === 'string' ? data.binarySource : undefined
@@ -224,6 +254,7 @@ export interface DownloadOfflineOptions {
   expectedTotalBytes?: number;
   clientType?: string;
   useYtDlp?: boolean;
+  ytdlpBaseUrl?: string;
   quality?: string;
   signal?: AbortSignal;
   onProgress?: (downloadedBytes: number, totalBytes: number) => void;
@@ -311,6 +342,13 @@ export async function downloadAndPersistOffline(
       filename: opts.filename
     });
     if (opts.quality) q.set('quality', opts.quality);
+    const base = (opts.ytdlpBaseUrl || '').trim().replace(/\/+$/, '');
+    if (base) {
+      attempts.push({
+        url: `${base}/api/ytdlp/download?${q.toString()}`,
+        engine: 'yt-dlp'
+      });
+    }
     attempts.push({
       url: `/api/ytdlp/download?${q.toString()}`,
       engine: 'yt-dlp'

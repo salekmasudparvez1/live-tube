@@ -76,6 +76,7 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { YouTubeSearchBar } from './components/YouTubeSearchBar';
 import {
   StorageEstimateInfo,
+  YtDlpStatus,
   checkYtDlpStatus,
   clearAllOfflineBlobs,
   deleteOfflineBlob,
@@ -196,8 +197,9 @@ export function App() {
   // Offline storage & Library tab & URL sync state
   const [libraryTab, setLibraryTab] = useState<LibrarySubTab>('channels');
   const [storageInfo, setStorageInfo] = useState<StorageEstimateInfo | null>(null);
-  const [ytDlpAvailable, setYtDlpAvailable] = useState(false);
-  const [ytDlpVersion, setYtDlpVersion] = useState<string | undefined>(undefined);
+  const [ytDlpStatus, setYtDlpStatus] = useState<YtDlpStatus>({ available: false, mode: 'builtin' });
+  const ytDlpAvailable = ytDlpStatus.available;
+  const ytDlpVersion = ytDlpStatus.version;
   const downloadControllersRef = useRef<Map<string, AbortController>>(new Map());
   const isPopStateRef = useRef(false);
   const initialHydratedRef = useRef(false);
@@ -753,14 +755,21 @@ export function App() {
     );
   }, []);
 
-  // Check yt-dlp availability and offline storage quota on startup
+  const refreshYtDlpStatus = useCallback(
+    async (bridgeOverride?: string): Promise<YtDlpStatus> => {
+      const targetBridge = bridgeOverride ?? settings.localBridgeUrl ?? 'http://127.0.0.1:3847';
+      const st = await checkYtDlpStatus(targetBridge);
+      setYtDlpStatus(st);
+      return st;
+    },
+    [settings.localBridgeUrl]
+  );
+
+  // Check local yt-dlp bridge / server yt-dlp availability and offline storage quota on startup
   useEffect(() => {
-    void checkYtDlpStatus().then((st) => {
-      setYtDlpAvailable(st.available);
-      setYtDlpVersion(st.version);
-    });
+    void refreshYtDlpStatus();
     void refreshStorageEstimate();
-  }, [refreshStorageEstimate]);
+  }, [refreshStorageEstimate, refreshYtDlpStatus]);
 
   // Hydrate initial route from browser URL (supports refreshing /watch?v=ID, /channel/ID, /results?search_query=, /feed/downloads)
   useEffect(() => {
@@ -902,6 +911,7 @@ export function App() {
           expectedTotalBytes: dlEntry.totalBytes > 0 ? dlEntry.totalBytes : 0,
           clientType,
           useYtDlp,
+          ytdlpBaseUrl: ytDlpStatus.baseUrl,
           quality: dlEntry.ytdlpQuality,
           signal: controller.signal,
           onProgress: (downloadedBytes, totalBytes) => {
@@ -951,7 +961,7 @@ export function App() {
         downloadControllersRef.current.delete(dlEntry.id);
       }
     },
-    [refreshStorageEstimate, showToast]
+    [refreshStorageEstimate, showToast, ytDlpStatus.baseUrl]
   );
 
   const handleDownloadOffline = useCallback(
@@ -1032,8 +1042,9 @@ export function App() {
           filename
         });
         if (dl.ytdlpQuality) q.set('quality', dl.ytdlpQuality);
+        const base = (ytDlpStatus.baseUrl || '').replace(/\/+$/, '');
         const a = document.createElement('a');
-        a.href = `/api/ytdlp/download?${q.toString()}`;
+        a.href = `${base}/api/ytdlp/download?${q.toString()}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -1049,7 +1060,7 @@ export function App() {
         showToast('Downloading file…');
       }
     },
-    [showToast, ytDlpAvailable]
+    [showToast, ytDlpAvailable, ytDlpStatus.baseUrl]
   );
 
   const handleDeleteDownload = useCallback(
@@ -1313,17 +1324,15 @@ export function App() {
           <span>You are offline — showing saved local library and cached shell</span>
         </div>
       )}
-      {/* Sticky YouTube Pro Header (auto-hides on mobile scroll down, instant reveal on scroll up) */}
+      {/* Sticky YouTube Header (auto-hides on mobile scroll down, instant reveal on scroll up) */}
       <header
-        className={`sticky top-0 z-40 h-14 bg-[var(--lt-bg)]/95 backdrop-blur-md flex items-center justify-between gap-2 px-2.5 sm:px-4 transition-all duration-200 ${
+        className={`sticky top-0 z-40 h-14 bg-[var(--lt-bg)]/95 backdrop-blur-md flex items-center justify-between gap-4 px-3 sm:px-4 transition-all duration-200 ${
           headerHidden ? '-translate-y-full md:translate-y-0' : 'translate-y-0'
         } ${
-          isScrolled
-            ? 'border-b border-[var(--lt-outline-var)] shadow-sm shadow-black/20'
-            : 'border-b border-[var(--lt-outline-var)]/50'
+          isScrolled ? 'border-b border-[var(--lt-outline-var)]' : ''
         }`}
       >
-        {/* Left: Menu + Brand */}
+        {/* Left: Menu + Single-line Brand Mark */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           <button
             type="button"
@@ -1336,15 +1345,12 @@ export function App() {
           <button
             type="button"
             onClick={() => navigateTo('home')}
-            className="flex items-center gap-1.5 pr-1 focus:outline-none"
+            className="flex items-center gap-1.5 pr-1 focus:outline-none whitespace-nowrap shrink-0"
             aria-label="LiveTube Home"
           >
             <LiveTubeLogoMark className="w-7 h-5 shrink-0" />
             <span className="font-display font-bold text-[19px] tracking-tight text-[var(--lt-on-bg)] hidden sm:inline">
               LiveTube
-            </span>
-            <span className="text-[10px] font-mono-num font-medium text-[var(--lt-on-surface-var)] self-start mt-0.5 hidden sm:inline">
-              {APP_VERSION_LABEL}
             </span>
           </button>
         </div>
@@ -1426,7 +1432,7 @@ export function App() {
       <div className="flex flex-1 min-h-0">
         {/* Desktop Collapsible Left Sidebar */}
         <aside
-          className={`hidden md:block sticky top-14 h-[calc(100vh-3.5rem)] shrink-0 bg-[var(--lt-bg)] border-r border-[var(--lt-outline-var)]/40 transition-[width] duration-200 ${
+          className={`hidden md:block sticky top-14 h-[calc(100vh-3.5rem)] shrink-0 bg-[var(--lt-bg)] transition-[width] duration-200 ${
             sidebarExpanded ? 'w-60' : 'w-[72px]'
           }`}
         >
@@ -1645,6 +1651,8 @@ export function App() {
             <SettingsView
               settings={settings}
               authProfile={account}
+              ytDlpStatus={ytDlpStatus}
+              onRefreshYtDlp={refreshYtDlpStatus}
               onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
               onToggleSponsorCategory={(key) =>
                 setSettings((prev) => {
@@ -1726,6 +1734,8 @@ export function App() {
         offlineFormatLabel={offlineFormatLabel}
         ytDlpAvailable={ytDlpAvailable}
         ytDlpVersion={ytDlpVersion}
+        ytDlpMode={ytDlpStatus.mode}
+        ytDlpBaseUrl={ytDlpStatus.baseUrl}
         apiInstanceUrl={settings.apiInstanceUrl}
         preferredFormat={settings.preferredFormat}
         preferredResolution={settings.defaultResolution}

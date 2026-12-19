@@ -102,10 +102,10 @@ export const VideoCard: React.FC<VideoCardProps> = ({
 
   return (
     <article
-      className="group flex flex-col cursor-pointer select-none rounded-2xl p-1 -m-1 transition-colors hover:bg-[var(--lt-surface)]/70"
+      className="group flex flex-col cursor-pointer select-none"
       onClick={() => onPlay(video)}
     >
-      <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-[var(--lt-surface-high)] ring-1 ring-black/5 dark:ring-white/5">
+      <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-[var(--lt-surface-high)] transition-[border-radius] duration-200 group-hover:rounded-lg">
         {!imgFailed ? (
           <img
             src={video.thumbnailUrl}
@@ -113,10 +113,10 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             loading="lazy"
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.035]"
+            className="w-full h-full object-cover transition-transform duration-200 ease-out group-hover:scale-[1.02]"
           />
         ) : (
-          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#212121] to-[#111111] text-[var(--lt-on-surface-var)] px-4 text-center text-xs">
+          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#242424] to-[#121212] text-[var(--lt-on-surface-var)] px-4 text-center text-xs">
             {video.title}
           </div>
         )}
@@ -172,7 +172,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
         )}
       </div>
 
-      <div className="flex items-start gap-3 pt-3 px-1 pb-1">
+      <div className="flex items-start gap-3 pt-3">
         <button
           type="button"
           onClick={(e) => {
@@ -187,15 +187,15 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           <ChannelAvatar
             avatarUrl={video.channelAvatarUrl}
             channelName={video.channelName}
-            className="w-9 h-9 ring-1 ring-black/5 dark:ring-white/10"
+            className="w-9 h-9"
           />
         </button>
 
         <div className="flex-1 min-w-0">
-          <h3 className="text-[14.5px] font-semibold leading-[1.35] text-[var(--lt-on-bg)] line-clamp-2 group-hover:text-[var(--lt-on-bg)]">
+          <h3 className="text-[15px] font-semibold leading-[1.35] text-[var(--lt-on-bg)] line-clamp-2">
             {video.title}
           </h3>
-          <div className="mt-1 text-[12.5px] leading-[1.35] text-[var(--lt-on-surface-var)]">
+          <div className="mt-1 text-[13px] leading-[1.4] text-[var(--lt-on-surface-var)]">
             <div className="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
@@ -210,10 +210,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
                 {video.channelName}
               </button>
               {isSubscribedSource && (
-                <span
-                  title="Subscribed channel"
-                  className="w-1.5 h-1.5 rounded-full bg-[var(--lt-primary)] shrink-0"
-                />
+                <span className="text-[11px] text-[var(--lt-on-surface-var)] shrink-0">· Sub</span>
               )}
             </div>
             {metaParts.length > 0 && (
@@ -222,7 +219,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           </div>
         </div>
 
-        <div className="relative shrink-0" ref={menuRef}>
+        <div className="relative shrink-0 -mr-1.5" ref={menuRef}>
           <button
             type="button"
             onClick={(e) => {
@@ -230,7 +227,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
               setMenuOpen((prev) => !prev);
             }}
             aria-label={`More actions for ${video.title}`}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] transition-colors"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-all"
           >
             <MoreVertical className="w-4 h-4" />
           </button>

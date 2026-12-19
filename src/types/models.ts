@@ -283,6 +283,7 @@ export interface UserSettings {
   backgroundPlayEnabled: boolean;
   preferIpv4: boolean;
   apiInstanceUrl: string;
+  localBridgeUrl?: string;
   themeMode: ThemeMode;
   autoPlayNext: boolean;
 }
