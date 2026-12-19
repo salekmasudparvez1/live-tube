@@ -14,15 +14,45 @@ export interface VideoItem {
   isLive?: boolean;
 }
 
+export type ChannelTab = 'home' | 'videos' | 'shorts' | 'live' | 'playlists' | 'about';
+
+export interface ChannelPlaylistSummary {
+  id: string;
+  title: string;
+  thumbnailUrl: string;
+  videoCount: number;
+  videoCountText?: string;
+  updatedText?: string;
+}
+
+export interface PlaylistDetail {
+  id: string;
+  title: string;
+  description: string;
+  channelName: string;
+  channelId: string;
+  thumbnailUrl: string;
+  videoCount: number;
+  viewsText?: string;
+  videos: VideoItem[];
+}
+
 export interface ChannelInfo {
   id: string;
   name: string;
+  handle?: string;
   avatarUrl: string;
   bannerUrl: string;
   description: string;
   subscriberCount: number;
+  subscriberCountText?: string;
+  videoCountText?: string;
   verified?: boolean;
   videos: VideoItem[];
+  shorts?: VideoItem[];
+  liveVideos?: VideoItem[];
+  playlists?: ChannelPlaylistSummary[];
+  externalLinks?: Array<{ title: string; url: string }>;
 }
 
 export interface VideoStreamOption {

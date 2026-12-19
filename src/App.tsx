@@ -1155,6 +1155,8 @@ export function App() {
               isSubscribed={
                 !!channelParams && subscriptions.some((s) => s.channelId === channelParams.channelId)
               }
+              apiInstanceUrl={settings.apiInstanceUrl}
+              onToast={showToast}
               onBack={() => navigateTo(previousRoute)}
               onToggleSubscribe={() => {
                 if (!channelParams) return;

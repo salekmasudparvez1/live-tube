@@ -5,6 +5,7 @@ import {
   DownloadEntity,
   HomeCategory,
   ImportSummary,
+  PlaylistDetail,
   PlaylistEntity,
   PlaylistItemEntity,
   PreferredFormat,
@@ -570,15 +571,29 @@ export async function apiFetchChannel(
   channelId: string,
   fallbackName: string,
   fallbackAvatar: string,
-  instance: string
+  instance: string,
+  tab: 'videos' | 'shorts' | 'live' | 'playlists' = 'videos'
 ): Promise<ChannelInfo> {
-  const params = new URLSearchParams({ name: fallbackName, avatar: fallbackAvatar, instance });
+  const params = new URLSearchParams({ name: fallbackName, avatar: fallbackAvatar, instance, tab });
   const r = await fetch(`/api/channel/${encodeURIComponent(channelId)}?${params.toString()}`);
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
     throw new Error(err.error || 'Unable to load channel');
   }
   return (await r.json()) as ChannelInfo;
+}
+
+export async function apiFetchPlaylist(
+  playlistId: string,
+  instance: string
+): Promise<PlaylistDetail> {
+  const params = new URLSearchParams({ instance });
+  const r = await fetch(`/api/playlist/${encodeURIComponent(playlistId)}?${params.toString()}`);
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    throw new Error(err.error || 'Unable to load playlist');
+  }
+  return (await r.json()) as PlaylistDetail;
 }
 
 export async function apiFetchSubscriptionFeed(subscriptions: SubscriptionEntity[]): Promise<VideoItem[]> {
