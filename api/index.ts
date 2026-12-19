@@ -628,7 +628,7 @@ async function fetchInnerTubeNext(videoId: string) {
   };
 }
 
-async function fetchInnerTubePlayer(videoId: string) {
+export async function fetchInnerTubePlayer(videoId: string) {
   const clients = [
     {
       name: 'ANDROID_VR',

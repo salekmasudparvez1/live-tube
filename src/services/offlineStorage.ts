@@ -189,6 +189,8 @@ export async function saveBlobToDevice(blob: Blob, filename: string): Promise<vo
 
 export interface YtDlpStatus {
   available: boolean;
+  ytDlpAvailable?: boolean;
+  ffmpegAvailable?: boolean;
   version?: string;
   mode: 'local-bridge' | 'local-yt-dlp' | 'serverless' | 'builtin';
   baseUrl?: string;
@@ -197,41 +199,19 @@ export interface YtDlpStatus {
   binarySource?: string;
 }
 
-export async function checkLocalBridgeStatus(bridgeUrl: string): Promise<YtDlpStatus> {
-  const clean = (bridgeUrl || '').trim().replace(/\/+$/, '');
-  if (!clean) return { available: false, mode: 'builtin' };
-  const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), 1600);
-  try {
-    const r = await fetch(`${clean}/api/ytdlp/status`, { signal: ctrl.signal });
-    if (!r.ok) return { available: false, mode: 'builtin' };
-    const data = await r.json();
-    if (!data?.available) return { available: false, mode: 'builtin' };
-    return {
-      available: true,
-      version: typeof data.version === 'string' ? data.version : undefined,
-      mode: 'local-bridge',
-      baseUrl: clean
-    };
-  } catch {
-    return { available: false, mode: 'builtin' };
-  } finally {
-    window.clearTimeout(timer);
-  }
+export async function checkLocalBridgeStatus(_bridgeUrl: string): Promise<YtDlpStatus> {
+  return checkYtDlpStatus();
 }
 
-export async function checkYtDlpStatus(localBridgeUrl?: string): Promise<YtDlpStatus> {
-  // Prefer user's own local yt-dlp bridge when running (bypasses cloud IP bot-check!)
-  if (localBridgeUrl) {
-    const bridge = await checkLocalBridgeStatus(localBridgeUrl);
-    if (bridge.available) return bridge;
-  }
+export async function checkYtDlpStatus(_localBridgeUrl?: string): Promise<YtDlpStatus> {
   try {
     const r = await fetch('/api/ytdlp/status');
     if (!r.ok) return { available: false, mode: 'builtin' };
     const data = await r.json();
     return {
-      available: Boolean(data.available),
+      available: Boolean(data.available || data.ffmpegAvailable),
+      ytDlpAvailable: Boolean(data.ytDlpAvailable),
+      ffmpegAvailable: Boolean(data.ffmpegAvailable),
       version: typeof data.version === 'string' ? data.version : undefined,
       mode: data.mode || (data.available ? 'local-yt-dlp' : 'builtin'),
       baseUrl: '',
@@ -327,31 +307,33 @@ async function fetchStreamWithProgress(
 }
 
 /**
- * Downloads media bytes via yt-dlp (if available on local Node host), server stream proxy,
- * or direct browser fetch, then persists the Blob into IndexedDB for true offline playback.
+ * 100% self-contained download waterfall:
+ * 1. Website server yt-dlp + ffmpeg (/api/ytdlp/download)
+ * 2. Website built-in InnerTube + ffmpeg HD muxer (/api/download-hd)
+ * 3. Server stream download proxy (/api/proxy-download & /api/stream-proxy)
+ * Persists the resulting Blob into IndexedDB for offline playback inside the browser.
  */
 export async function downloadAndPersistOffline(
   opts: DownloadOfflineOptions
 ): Promise<{ sizeBytes: number; mimeType: string; engine: 'stream' | 'yt-dlp' }> {
   const attempts: Array<{ url: string; engine: 'stream' | 'yt-dlp' }> = [];
 
-  if (opts.useYtDlp && /^[a-zA-Z0-9_-]{11}$/.test(opts.videoId)) {
+  if (/^[a-zA-Z0-9_-]{11}$/.test(opts.videoId)) {
     const q = new URLSearchParams({
       videoId: opts.videoId,
       audioOnly: opts.isAudioOnly ? '1' : '0',
       filename: opts.filename
     });
     if (opts.quality) q.set('quality', opts.quality);
-    const base = (opts.ytdlpBaseUrl || '').trim().replace(/\/+$/, '');
-    if (base) {
+    if (opts.useYtDlp) {
       attempts.push({
-        url: `${base}/api/ytdlp/download?${q.toString()}`,
+        url: `/api/ytdlp/download?${q.toString()}`,
         engine: 'yt-dlp'
       });
     }
     attempts.push({
-      url: `/api/ytdlp/download?${q.toString()}`,
-      engine: 'yt-dlp'
+      url: `/api/download-hd?${q.toString()}`,
+      engine: 'stream'
     });
   }
 

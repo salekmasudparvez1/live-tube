@@ -755,15 +755,11 @@ export function App() {
     );
   }, []);
 
-  const refreshYtDlpStatus = useCallback(
-    async (bridgeOverride?: string): Promise<YtDlpStatus> => {
-      const targetBridge = bridgeOverride ?? settings.localBridgeUrl ?? 'http://127.0.0.1:3847';
-      const st = await checkYtDlpStatus(targetBridge);
-      setYtDlpStatus(st);
-      return st;
-    },
-    [settings.localBridgeUrl]
-  );
+  const refreshYtDlpStatus = useCallback(async (): Promise<YtDlpStatus> => {
+    const st = await checkYtDlpStatus();
+    setYtDlpStatus(st);
+    return st;
+  }, []);
 
   // Check local yt-dlp bridge / server yt-dlp availability and offline storage quota on startup
   useEffect(() => {
@@ -911,7 +907,6 @@ export function App() {
           expectedTotalBytes: dlEntry.totalBytes > 0 ? dlEntry.totalBytes : 0,
           clientType,
           useYtDlp,
-          ytdlpBaseUrl: ytDlpStatus.baseUrl,
           quality: dlEntry.ytdlpQuality,
           signal: controller.signal,
           onProgress: (downloadedBytes, totalBytes) => {
@@ -1018,9 +1013,9 @@ export function App() {
         prev.map((d) => (d.id === dl.id ? { ...d, status: 'DOWNLOADING', downloadedBytes: 0, errorMessage: null } : d))
       );
       showToast(`Retrying offline save for "${dl.title.slice(0, 28)}…"`);
-      void executeOfflineDownload(dl, undefined, dl.engine === 'yt-dlp' && ytDlpAvailable);
+      void executeOfflineDownload(dl, undefined, dl.engine === 'yt-dlp');
     },
-    [executeOfflineDownload, showToast, ytDlpAvailable]
+    [executeOfflineDownload, showToast]
   );
 
   const handleExportOfflineFile = useCallback(
@@ -1035,20 +1030,19 @@ export function App() {
         showToast('Saved offline copy to your device downloads');
         return;
       }
-      if (dl.engine === 'yt-dlp' && ytDlpAvailable) {
+      if (/^[a-zA-Z0-9_-]{11}$/.test(dl.videoId) && (dl.engine === 'yt-dlp' || !dl.streamUrl)) {
         const q = new URLSearchParams({
           videoId: dl.videoId,
           audioOnly: dl.isAudioOnly ? '1' : '0',
           filename
         });
         if (dl.ytdlpQuality) q.set('quality', dl.ytdlpQuality);
-        const base = (ytDlpStatus.baseUrl || '').replace(/\/+$/, '');
         const a = document.createElement('a');
-        a.href = `${base}/api/ytdlp/download?${q.toString()}`;
+        a.href = `/api/ytdlp/download?${q.toString()}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        showToast('Downloading file via yt-dlp…');
+        showToast('Downloading file from server…');
         return;
       }
       if (dl.streamUrl) {
@@ -1060,7 +1054,7 @@ export function App() {
         showToast('Downloading file…');
       }
     },
-    [showToast, ytDlpAvailable, ytDlpStatus.baseUrl]
+    [showToast]
   );
 
   const handleDeleteDownload = useCallback(

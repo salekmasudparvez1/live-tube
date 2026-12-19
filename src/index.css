@@ -151,8 +151,59 @@
   animation: lt-shimmer 1.15s linear infinite;
 }
 
+@keyframes lt-eq {
+  0%, 100% {
+    transform: scaleY(0.22);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes lt-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.76);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes lt-ripple {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.65);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.55);
+  }
+}
+
+.lt-eq-bar {
+  transform-origin: bottom center;
+  animation: lt-eq 0.9s ease-in-out infinite;
+}
+
+.lt-pop-burst {
+  animation: lt-pop 0.58s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.lt-ripple-ring {
+  animation: lt-ripple 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .lt-skeleton {
+  .lt-skeleton,
+  .lt-eq-bar,
+  .lt-pop-burst,
+  .lt-ripple-ring {
     animation: none;
   }
 }

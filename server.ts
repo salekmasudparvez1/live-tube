@@ -4,8 +4,10 @@ import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import { execFile, spawn } from 'child_process';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 import { fileURLToPath } from 'url';
-import { createApiApp } from './api/index';
+import { createApiApp, fetchInnerTubePlayer } from './api/index';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,7 +17,9 @@ interface YtDlpStatusInfo {
   available: boolean;
   version?: string;
   binaryPath?: string;
+  usePython?: boolean;
   binarySource?: 'env' | 'local-bin' | 'system';
+  ffmpegPath?: string;
   ffmpegDir?: string;
 }
 
@@ -24,33 +28,58 @@ let cachedYtDlp: YtDlpStatusInfo = {
   available: false
 };
 
-function resolveYtDlpCandidates(): Array<{ bin: string; source: 'env' | 'local-bin' | 'system' }> {
-  const candidates: Array<{ bin: string; source: 'env' | 'local-bin' | 'system' }> = [];
+const DESKTOP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const CLIENT_UA_MAP: Record<string, string> = {
+  ANDROID_VR:
+    'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+  ANDROID: 'com.google.android.youtube/20.10.38 (Linux; U; Android 15) gzip',
+  IOS: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+  TVHTML5_SIMPLY_EMBEDDED_PLAYER:
+    'Mozilla/5.0 (Cobalt/23.lts.2.309559-gold) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  WEB: DESKTOP_UA
+};
+
+function resolveYtDlpCandidates(): Array<{ bin: string; source: 'env' | 'local-bin' | 'system'; usePython?: boolean }> {
+  const candidates: Array<{ bin: string; source: 'env' | 'local-bin' | 'system'; usePython?: boolean }> = [];
   if (process.env.YTDLP_PATH?.trim()) {
     candidates.push({ bin: process.env.YTDLP_PATH.trim(), source: 'env' });
   }
   const localCwd = path.resolve(process.cwd(), 'bin', 'yt-dlp');
   const localDir = path.resolve(__dirname, 'bin', 'yt-dlp');
-  if (fs.existsSync(localCwd)) {
-    candidates.push({ bin: localCwd, source: 'local-bin' });
-  } else if (fs.existsSync(localDir)) {
-    candidates.push({ bin: localDir, source: 'local-bin' });
+  const localBin = fs.existsSync(localCwd) ? localCwd : fs.existsSync(localDir) ? localDir : null;
+  if (localBin) {
+    // Ensure imported repo binary has execute permission automatically on startup
+    try {
+      const mode = fs.statSync(localBin).mode;
+      if ((mode & 0o111) === 0) {
+        fs.chmodSync(localBin, 0o755);
+      }
+    } catch {
+      // Fall back to invoking via python3 below if filesystem disallows chmod
+    }
+    candidates.push({ bin: localBin, source: 'local-bin' });
+    candidates.push({ bin: localBin, source: 'local-bin', usePython: true });
   }
   candidates.push({ bin: 'yt-dlp', source: 'system' });
   return candidates;
 }
 
-function findFfmpegDir(): string | undefined {
-  const paths = ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg'];
+function findFfmpegPath(): string | undefined {
+  const paths = ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg', 'ffmpeg'];
   for (const p of paths) {
-    if (fs.existsSync(p)) return path.dirname(p);
+    if (p === 'ffmpeg' || fs.existsSync(p)) {
+      if (p !== 'ffmpeg') return p;
+    }
   }
   return undefined;
 }
 
-function probeBinary(bin: string): Promise<string | null> {
+function probeBinary(bin: string, usePython = false): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(bin, ['--version'], { timeout: 5000 }, (err, stdout) => {
+    const cmd = usePython ? 'python3' : bin;
+    const args = usePython ? [bin, '--version'] : ['--version'];
+    execFile(cmd, args, { timeout: 5000 }, (err, stdout) => {
       if (err || !stdout.trim()) return resolve(null);
       resolve(stdout.trim().slice(0, 40));
     });
@@ -61,22 +90,25 @@ async function detectYtDlp(): Promise<YtDlpStatusInfo> {
   if (Date.now() - cachedYtDlp.checkedAt < 60_000) {
     return cachedYtDlp;
   }
-  const ffmpegDir = findFfmpegDir();
+  const ffmpegPath = findFfmpegPath();
+  const ffmpegDir = ffmpegPath ? path.dirname(ffmpegPath) : undefined;
   for (const candidate of resolveYtDlpCandidates()) {
-    const version = await probeBinary(candidate.bin);
+    const version = await probeBinary(candidate.bin, candidate.usePython);
     if (version) {
       cachedYtDlp = {
         checkedAt: Date.now(),
         available: true,
         version,
         binaryPath: candidate.bin,
+        usePython: candidate.usePython,
         binarySource: candidate.source,
+        ffmpegPath,
         ffmpegDir
       };
       return cachedYtDlp;
     }
   }
-  cachedYtDlp = { checkedAt: Date.now(), available: false, ffmpegDir };
+  cachedYtDlp = { checkedAt: Date.now(), available: false, ffmpegPath, ffmpegDir };
   return cachedYtDlp;
 }
 
@@ -122,11 +154,12 @@ function getOptionalProxy(): string | undefined {
 
 const QUALITY_MAP: Record<
   string,
-  { format: string; ext: string; contentType: string; audioOnly: boolean; mergeToMp4: boolean }
+  { format: string; ext: string; maxHeight: number; contentType: string; audioOnly: boolean; mergeToMp4: boolean }
 > = {
   best: {
     format: 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b',
     ext: 'mp4',
+    maxHeight: 2160,
     contentType: 'video/mp4',
     audioOnly: false,
     mergeToMp4: true
@@ -134,6 +167,7 @@ const QUALITY_MAP: Record<
   '1080': {
     format: 'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]/best',
     ext: 'mp4',
+    maxHeight: 1080,
     contentType: 'video/mp4',
     audioOnly: false,
     mergeToMp4: true
@@ -141,6 +175,7 @@ const QUALITY_MAP: Record<
   '720': {
     format: 'bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]/best',
     ext: 'mp4',
+    maxHeight: 720,
     contentType: 'video/mp4',
     audioOnly: false,
     mergeToMp4: true
@@ -148,6 +183,7 @@ const QUALITY_MAP: Record<
   '480': {
     format: 'bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/bv*[height<=480]+ba/b[height<=480]/best',
     ext: 'mp4',
+    maxHeight: 480,
     contentType: 'video/mp4',
     audioOnly: false,
     mergeToMp4: true
@@ -155,6 +191,7 @@ const QUALITY_MAP: Record<
   '360': {
     format: 'b[height<=360][ext=mp4]/bv*[height<=360]+ba/b[height<=360]/best',
     ext: 'mp4',
+    maxHeight: 360,
     contentType: 'video/mp4',
     audioOnly: false,
     mergeToMp4: false
@@ -162,6 +199,7 @@ const QUALITY_MAP: Record<
   audio_m4a: {
     format: 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio',
     ext: 'm4a',
+    maxHeight: 0,
     contentType: 'audio/mp4',
     audioOnly: true,
     mergeToMp4: false
@@ -169,6 +207,7 @@ const QUALITY_MAP: Record<
   audio_opus: {
     format: 'bestaudio[ext=webm]/bestaudio[acodec=opus]/bestaudio',
     ext: 'webm',
+    maxHeight: 0,
     contentType: 'audio/webm',
     audioOnly: true,
     mergeToMp4: false
@@ -206,8 +245,7 @@ function classifyYtDlpError(stderr: string): { status: number; code: string; mes
     return {
       status: 403,
       code: 'YT_BOT_CHECK',
-      message:
-        'YouTube blocked this server IP ("Sign in to confirm you\'re not a bot"). Run LiveTube on your own computer to download with yt-dlp, or configure YTDLP_COOKIES_PATH / YTDLP_PROXY on this server.'
+      message: 'YouTube temporarily challenged this request. Falling back to the built-in stream downloader.'
     };
   }
   if (/Private video|Video unavailable|This video is unavailable/i.test(raw)) {
@@ -232,17 +270,17 @@ function classifyYtDlpError(stderr: string): { status: number; code: string; mes
   return {
     status: 502,
     code: 'YTDLP_ERROR',
-    message: (cleanLine || raw || 'yt-dlp failed to download this video.').slice(0, 260)
+    message: (cleanLine || raw || 'Failed to download this video.').slice(0, 260)
   };
 }
 
-function runYtDlpToFile(
-  bin: string,
+function runProcessToNull(
+  cmd: string,
   args: string[],
   signal: AbortSignal
 ): Promise<{ ok: boolean; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(bin, args, { shell: false, stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(cmd, args, { shell: false, stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     child.stderr.on('data', (chunk) => {
       if (stderr.length < 4000) stderr += String(chunk);
@@ -278,10 +316,239 @@ function cleanupTempFiles(prefix: string) {
   }
 }
 
+async function fetchMediaToFile(
+  url: string,
+  clientType: string | undefined,
+  destPath: string,
+  signal: AbortSignal
+): Promise<boolean> {
+  const key = (clientType || '').toUpperCase();
+  const isMobile = key === 'IOS' || key === 'ANDROID' || key === 'ANDROID_VR';
+  const buildHeaders = (withOrigin: boolean, range?: string): Record<string, string> => {
+    const h: Record<string, string> = {
+      'User-Agent': CLIENT_UA_MAP[key] || DESKTOP_UA,
+      Accept: '*/*',
+      'Accept-Encoding': 'identity'
+    };
+    if (withOrigin) {
+      h.Referer = 'https://www.youtube.com/';
+      h.Origin = 'https://www.youtube.com';
+    }
+    if (range) h.Range = range;
+    return h;
+  };
+
+  // Probe using chunked Range so YouTube serves at full CDN speed instead of ~32KB/s throttling
+  const CHUNK_SIZE = 4 * 1024 * 1024;
+  let useOrigin = !isMobile;
+  let firstRes = await fetch(url, {
+    headers: buildHeaders(useOrigin, `bytes=0-${CHUNK_SIZE - 1}`),
+    signal
+  });
+  if (firstRes.status === 403) {
+    useOrigin = !useOrigin;
+    firstRes = await fetch(url, {
+      headers: buildHeaders(useOrigin, `bytes=0-${CHUNK_SIZE - 1}`),
+      signal
+    });
+  }
+  if (!firstRes.ok || !firstRes.body) {
+    throw new Error(`Upstream HTTP ${firstRes.status}`);
+  }
+
+  const out = fs.createWriteStream(destPath);
+  const contentRange = firstRes.headers.get('content-range');
+  const totalMatch = contentRange?.match(/\/(\d+)$/);
+  const totalBytes = totalMatch ? Number(totalMatch[1]) : 0;
+
+  if (firstRes.status === 206 && totalBytes > CHUNK_SIZE) {
+    const firstBuf = Buffer.from(await firstRes.arrayBuffer());
+    out.write(firstBuf);
+    let offset = firstBuf.length;
+    while (offset < totalBytes) {
+      if (signal.aborted) {
+        out.destroy();
+        throw new Error('Aborted');
+      }
+      const end = Math.min(offset + CHUNK_SIZE - 1, totalBytes - 1);
+      const r = await fetch(url, {
+        headers: buildHeaders(useOrigin, `bytes=${offset}-${end}`),
+        signal
+      });
+      if (!r.ok) {
+        out.destroy();
+        throw new Error(`Chunk HTTP ${r.status}`);
+      }
+      const buf = Buffer.from(await r.arrayBuffer());
+      out.write(buf);
+      offset += buf.length;
+      if (buf.length === 0) break;
+    }
+    await new Promise<void>((resolve, reject) => {
+      out.on('finish', resolve);
+      out.on('error', reject);
+      out.end();
+    });
+    return true;
+  }
+
+  await pipeline(Readable.fromWeb(firstRes.body as any), out, { signal });
+  return true;
+}
+
+function streamFileToResponse(
+  filePath: string,
+  contentType: string,
+  safeFilename: string,
+  engineHeader: string,
+  tmpPrefix: string,
+  res: express.Response
+) {
+  const stat = fs.statSync(filePath);
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Length', String(stat.size));
+  res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-LiveTube-Engine', engineHeader);
+
+  const readStream = fs.createReadStream(filePath);
+  const cleanup = () => cleanupTempFiles(tmpPrefix);
+  readStream.on('close', cleanup);
+  readStream.on('error', () => {
+    cleanup();
+    if (!res.headersSent) res.status(500).json({ error: 'Failed reading downloaded file.' });
+    else res.end();
+  });
+  res.on('close', () => {
+    readStream.destroy();
+    cleanup();
+  });
+  readStream.pipe(res);
+}
+
+/**
+ * 100% self-contained server-side HD downloader using InnerTube + local ffmpeg stream-copy muxing.
+ * Zero external bridges, zero user installs required.
+ */
+async function handleSelfContainedHdDownload(
+  videoId: string,
+  spec: (typeof QUALITY_MAP)[string],
+  safeFilename: string,
+  ffmpegPath: string | undefined,
+  signal: AbortSignal,
+  res: express.Response
+): Promise<boolean> {
+  const resolved = await fetchInnerTubePlayer(videoId);
+  if (!resolved || (!resolved.videoStreams?.length && !resolved.audioStreams?.length)) {
+    return false;
+  }
+
+  const audioPool: any[] = (resolved.audioStreams || []).filter((a: any) => a?.url);
+  if (spec.audioOnly) {
+    const preferOpus = spec.ext === 'webm';
+    const matching = audioPool.filter((a) =>
+      preferOpus ? /webm|opus/i.test(a.mimeType || '') : /mp4|m4a/i.test(a.mimeType || '')
+    );
+    const chosen = (matching.length > 0 ? matching : audioPool).sort(
+      (a, b) => (b.bitrate || 0) - (a.bitrate || 0)
+    )[0];
+    if (!chosen) return false;
+
+    const tmpPrefix = path.join(os.tmpdir(), `livetube_hd_${crypto.randomBytes(8).toString('hex')}`);
+    const outFile = `${tmpPrefix}.${spec.ext}`;
+    try {
+      await fetchMediaToFile(chosen.url, chosen.clientType, outFile, signal);
+      if (signal.aborted) {
+        cleanupTempFiles(tmpPrefix);
+        return true;
+      }
+      streamFileToResponse(outFile, spec.contentType, safeFilename, 'builtin-audio', tmpPrefix, res);
+      return true;
+    } catch {
+      cleanupTempFiles(tmpPrefix);
+      return false;
+    }
+  }
+
+  const videoPool: any[] = (resolved.videoStreams || []).filter((v: any) => v?.url);
+  const muxedCandidates = videoPool
+    .filter((v) => !v.isVideoOnly && /mp4/i.test(v.mimeType || '') && v.height <= spec.maxHeight)
+    .sort((a, b) => b.height - a.height || (b.bitrate || 0) - (a.bitrate || 0));
+
+  // Fast path when 360p muxed is requested or ffmpeg isn't available
+  if (muxedCandidates.length > 0 && (spec.maxHeight <= 360 || !ffmpegPath || audioPool.length === 0)) {
+    const chosen = muxedCandidates[0];
+    const tmpPrefix = path.join(os.tmpdir(), `livetube_hd_${crypto.randomBytes(8).toString('hex')}`);
+    const outFile = `${tmpPrefix}.mp4`;
+    try {
+      await fetchMediaToFile(chosen.url, chosen.clientType, outFile, signal);
+      if (signal.aborted) {
+        cleanupTempFiles(tmpPrefix);
+        return true;
+      }
+      streamFileToResponse(outFile, 'video/mp4', safeFilename, 'builtin-muxed', tmpPrefix, res);
+      return true;
+    } catch {
+      cleanupTempFiles(tmpPrefix);
+      return false;
+    }
+  }
+
+  if (!ffmpegPath || audioPool.length === 0) return false;
+
+  // Prefer H.264 MP4 video-only so stream-copy into MP4 is instantaneous & plays everywhere
+  const h264WithinCap = videoPool
+    .filter(
+      (v) =>
+        v.isVideoOnly &&
+        /mp4/i.test(v.mimeType || '') &&
+        /avc1|h264/i.test(v.codec || '') &&
+        v.height <= spec.maxHeight
+    )
+    .sort((a, b) => b.height - a.height || (b.fps || 0) - (a.fps || 0));
+  const anyMp4WithinCap = videoPool
+    .filter((v) => v.isVideoOnly && /mp4/i.test(v.mimeType || '') && v.height <= spec.maxHeight)
+    .sort((a, b) => b.height - a.height || (b.fps || 0) - (a.fps || 0));
+  const bestVid = h264WithinCap[0] || anyMp4WithinCap[0] || muxedCandidates[0];
+  const m4aAudios = audioPool
+    .filter((a) => /mp4|m4a/i.test(a.mimeType || ''))
+    .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+  const bestAud = m4aAudios[0] || audioPool[0];
+  if (!bestVid || !bestAud) return false;
+
+  const tmpPrefix = path.join(os.tmpdir(), `livetube_hd_${crypto.randomBytes(8).toString('hex')}`);
+  const vidFile = `${tmpPrefix}_v.mp4`;
+  const audFile = `${tmpPrefix}_a.m4a`;
+  const outFile = `${tmpPrefix}_out.mp4`;
+  try {
+    await Promise.all([
+      fetchMediaToFile(bestVid.url, bestVid.clientType, vidFile, signal),
+      fetchMediaToFile(bestAud.url, bestAud.clientType, audFile, signal)
+    ]);
+    if (signal.aborted) {
+      cleanupTempFiles(tmpPrefix);
+      return true;
+    }
+    const muxRes = await runProcessToNull(
+      ffmpegPath,
+      ['-y', '-i', vidFile, '-i', audFile, '-c', 'copy', '-movflags', '+faststart', outFile],
+      signal
+    );
+    if (!muxRes.ok || !fs.existsSync(outFile)) {
+      cleanupTempFiles(tmpPrefix);
+      return false;
+    }
+    streamFileToResponse(outFile, 'video/mp4', safeFilename, 'builtin-ffmpeg-hd', tmpPrefix, res);
+    return true;
+  } catch {
+    cleanupTempFiles(tmpPrefix);
+    return false;
+  }
+}
+
 async function createServer() {
   const app = express();
 
-  // Serve downloadable local yt-dlp bridge files as clean attachments in local & preview mode
   app.use('/downloads', (req, res, next) => {
     if (/\.(mjs|bat|sh|apk)$/i.test(req.path)) {
       const base = path.basename(req.path).replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -292,25 +559,61 @@ async function createServer() {
     next();
   });
 
-  // Real yt-dlp integration (uses ./bin/yt-dlp, YTDLP_PATH, or system yt-dlp).
-  // Kept strictly in server.ts so Vercel serverless api/index.ts remains 100% pure.
+  // Self-contained download engine status (reports ready if yt-dlp OR built-in ffmpeg muxer is available)
   app.get('/api/ytdlp/status', async (_req, res) => {
     const info = await detectYtDlp();
+    const builtInReady = Boolean(info.ffmpegPath);
     return res.json({
-      available: info.available,
-      version: info.version,
-      mode: info.available ? 'local-yt-dlp' : 'builtin',
+      available: info.available || builtInReady,
+      ytDlpAvailable: info.available,
+      ffmpegAvailable: builtInReady,
+      version: info.version || (builtInReady ? 'HD Built-in' : undefined),
+      mode: info.available ? 'local-yt-dlp' : builtInReady ? 'builtin' : 'builtin',
       hasCookies: Boolean(getOptionalCookiesPath()),
       hasProxy: Boolean(getOptionalProxy()),
-      binarySource: info.binarySource
+      binarySource: info.binarySource || (builtInReady ? 'ffmpeg-muxer' : undefined)
     });
   });
 
+  // Direct self-contained InnerTube + ffmpeg HD muxing endpoint
+  app.get('/api/download-hd', async (req, res) => {
+    const videoId = String(req.query.videoId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      return res.status(400).json({ error: 'Invalid YouTube video ID.' });
+    }
+    const audioOnlyQuery = String(req.query.audioOnly || '0') === '1';
+    const rawQuality = String(req.query.quality || (audioOnlyQuery ? 'audio_m4a' : '720')).trim();
+    const spec =
+      QUALITY_MAP[rawQuality] || (audioOnlyQuery ? QUALITY_MAP.audio_m4a : QUALITY_MAP['720']);
+    const rawName = String(req.query.filename || `${videoId}.${spec.ext}`);
+    const safeBase = rawName
+      .replace(/\.[a-zA-Z0-9]{2,5}$/, '')
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(0, 70);
+    const safeFilename = `${safeBase || videoId}.${spec.ext}`;
+
+    const info = await detectYtDlp();
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    const ok = await handleSelfContainedHdDownload(
+      videoId,
+      spec,
+      safeFilename,
+      info.ffmpegPath,
+      controller.signal,
+      res
+    );
+    if (!ok && !res.headersSent && !controller.signal.aborted) {
+      return res.status(502).json({ error: 'Unable to prepare this video for download right now.' });
+    }
+  });
+
+  // Primary self-contained HD downloader: yt-dlp (+ ffmpeg) with automatic built-in InnerTube + ffmpeg fallback!
   app.get('/api/ytdlp/download', async (req, res) => {
     const info = await detectYtDlp();
-    if (!info.available || !info.binaryPath) {
-      return res.status(501).json({ error: 'yt-dlp is not installed on this server.' });
-    }
     const videoId = String(req.query.videoId || '').trim();
     if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
       return res.status(400).json({ error: 'Invalid YouTube video ID.' });
@@ -333,12 +636,25 @@ async function createServer() {
       if (!res.writableEnded) controller.abort();
     });
 
+    // If yt-dlp binary is missing on this host, go straight to the built-in InnerTube + ffmpeg muxer
+    if (!info.available || !info.binaryPath) {
+      const ok = await handleSelfContainedHdDownload(
+        videoId,
+        spec,
+        safeFilename,
+        info.ffmpegPath,
+        controller.signal,
+        res
+      );
+      if (!ok && !res.headersSent && !controller.signal.aborted) {
+        return res.status(502).json({ error: 'Download failed for this video.' });
+      }
+      return;
+    }
+
     const tmpId = crypto.randomBytes(8).toString('hex');
     const tmpPrefix = path.join(os.tmpdir(), `livetube_ytdlp_${tmpId}`);
     const outTemplate = `${tmpPrefix}.%(ext)s`;
-
-    // Use default client first; if blocked with bot-check and no cookies configured,
-    // try alternate mobile clients once before failing fast with a clear message.
     const clientsToTry = getOptionalCookiesPath() ? [''] : ['', 'android_vr,ios'];
     let lastStderr = '';
     let succeeded = false;
@@ -346,27 +662,40 @@ async function createServer() {
     try {
       for (const client of clientsToTry) {
         if (controller.signal.aborted) break;
-        const args = [...buildBaseYtDlpArgs(info, client || undefined), '-f', spec.format];
+        const baseArgs = [...buildBaseYtDlpArgs(info, client || undefined), '-f', spec.format];
         if (spec.mergeToMp4) {
-          args.push('--merge-output-format', 'mp4');
+          baseArgs.push('--merge-output-format', 'mp4');
         }
-        args.push('-o', outTemplate, ytUrl);
+        baseArgs.push('-o', outTemplate, ytUrl);
 
-        const result = await runYtDlpToFile(info.binaryPath, args, controller.signal);
+        const cmd = info.usePython ? 'python3' : info.binaryPath;
+        const args = info.usePython ? [info.binaryPath, ...baseArgs] : baseArgs;
+        const result = await runProcessToNull(cmd, args, controller.signal);
         if (result.ok) {
           succeeded = true;
           break;
         }
         lastStderr = result.stderr;
-        // Don't retry if unavailable or private
         if (/Private video|Video unavailable/i.test(lastStderr)) break;
       }
 
       if (controller.signal.aborted) {
+        cleanupTempFiles(tmpPrefix);
         return;
       }
 
+      // Automatic seamless fallback to built-in InnerTube + ffmpeg HD muxer if yt-dlp hits any error!
       if (!succeeded) {
+        cleanupTempFiles(tmpPrefix);
+        const fallbackOk = await handleSelfContainedHdDownload(
+          videoId,
+          spec,
+          safeFilename,
+          info.ffmpegPath,
+          controller.signal,
+          res
+        );
+        if (fallbackOk) return;
         const mapped = classifyYtDlpError(lastStderr);
         if (!res.headersSent) {
           return res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
@@ -382,11 +711,19 @@ async function createServer() {
         .map((f) => path.join(tmpDir, f));
 
       if (createdFiles.length === 0) {
-        return res.status(502).json({ error: 'yt-dlp finished but produced no output file.' });
+        const fallbackOk = await handleSelfContainedHdDownload(
+          videoId,
+          spec,
+          safeFilename,
+          info.ffmpegPath,
+          controller.signal,
+          res
+        );
+        if (fallbackOk) return;
+        return res.status(502).json({ error: 'Download produced no output file.' });
       }
 
       const outputFile = createdFiles[0];
-      const stat = fs.statSync(outputFile);
       const ext = path.extname(outputFile).replace('.', '').toLowerCase() || spec.ext;
       const finalContentType =
         ext === 'mp4'
@@ -401,29 +738,18 @@ async function createServer() {
                 ? 'audio/mpeg'
                 : spec.contentType;
 
-      res.setHeader('Content-Type', finalContentType);
-      res.setHeader('Content-Length', String(stat.size));
-      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('X-YtDlp-Engine', info.version || '1');
-
-      const readStream = fs.createReadStream(outputFile);
-      const cleanup = () => cleanupTempFiles(tmpPrefix);
-      readStream.on('close', cleanup);
-      readStream.on('error', () => {
-        cleanup();
-        if (!res.headersSent) res.status(500).json({ error: 'Failed reading downloaded file.' });
-        else res.end();
-      });
-      res.on('close', () => {
-        readStream.destroy();
-        cleanup();
-      });
-      readStream.pipe(res);
+      streamFileToResponse(
+        outputFile,
+        finalContentType,
+        safeFilename,
+        info.version || 'yt-dlp',
+        tmpPrefix,
+        res
+      );
     } catch (err: any) {
       cleanupTempFiles(tmpPrefix);
       if (!res.headersSent) {
-        res.status(500).json({ error: err?.message || 'yt-dlp execution failed.' });
+        res.status(500).json({ error: err?.message || 'Download execution failed.' });
       }
     }
   });
@@ -452,8 +778,8 @@ async function createServer() {
     void detectYtDlp().then((info) => {
       console.log(
         `LiveTube server running on http://0.0.0.0:${port} (yt-dlp: ${
-          info.available ? `${info.version} [${info.binarySource}]` : 'not found'
-        })`
+          info.available ? `${info.version} [${info.binarySource}${info.usePython ? '+python3' : ''}]` : 'not found'
+        }, ffmpeg: ${info.ffmpegPath ? 'ready' : 'not found'})`
       );
     });
   });

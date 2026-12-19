@@ -72,10 +72,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [showCustomInstance, setShowCustomInstance] = useState(false);
   const [customUrl, setCustomUrl] = useState(settings.apiInstanceUrl);
-  const [bridgeInput, setBridgeInput] = useState(settings.localBridgeUrl || 'http://127.0.0.1:3847');
   const [bridgeTesting, setBridgeTesting] = useState(false);
   const [bridgeMsg, setBridgeMsg] = useState<string | null>(null);
-  const [copiedCmd, setCopiedCmd] = useState(false);
   const [apkAvailable, setApkAvailable] = useState(false);
   const { canPromptInstall, isInstalled, isIOS, promptInstall } = usePWAInstall();
 
@@ -173,113 +171,66 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* Local yt-dlp Server & Bridge (Downloadable) */}
+      {/* Built-in Self-Contained Download Engine */}
       <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <HardDriveDownload className="w-5 h-5 text-[var(--lt-primary)] shrink-0" />
             <div>
               <h2 className="text-lg font-display font-semibold text-[var(--lt-on-bg)] leading-tight">
-                Local yt-dlp Server & Downloads
+                Built-in Download Engine
               </h2>
               <p className="text-xs text-[var(--lt-on-surface-var)] mt-0.5">
-                Download real MP4/M4A directly from your own computer without YouTube cloud bot-checks.
+                All HD MP4 video and audio downloads run directly inside this website — no external scripts or apps needed.
               </p>
             </div>
           </div>
-          <span className="text-xs font-medium text-[var(--lt-on-surface-var)] whitespace-nowrap shrink-0">
-            {ytDlpStatus?.mode === 'local-bridge'
-              ? `Bridge connected · ${ytDlpStatus.version || 'ready'}`
-              : ytDlpStatus?.available
-                ? `Server yt-dlp · ${ytDlpStatus.version || 'ready'}`
-                : 'Built-in stream mode'}
+          <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap shrink-0">
+            {ytDlpStatus?.available
+              ? `Ready${ytDlpStatus.version ? ` · ${ytDlpStatus.version}` : ''}`
+              : 'Checking…'}
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <a
-            href="/downloads/livetube-local-bridge.mjs"
-            download="livetube-local-bridge.mjs"
-            className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--lt-on-bg)] text-[var(--lt-bg)] text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap"
-          >
-            <Download className="w-4 h-4" />
-            <span>Bridge Script (.mjs)</span>
-          </a>
-          <a
-            href="/downloads/start-bridge.bat"
-            download="start-bridge.bat"
-            className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-[var(--lt-on-bg)] text-xs font-semibold transition-colors whitespace-nowrap"
-          >
-            <Terminal className="w-4 h-4" />
-            <span>Windows (.bat)</span>
-          </a>
-          <a
-            href="/downloads/start-bridge.sh"
-            download="start-bridge.sh"
-            className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-[var(--lt-on-bg)] text-xs font-semibold transition-colors whitespace-nowrap"
-          >
-            <Terminal className="w-4 h-4" />
-            <span>Mac / Linux (.sh)</span>
-          </a>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+          <div className="p-3 rounded-xl bg-[var(--lt-surface-high)]">
+            <div className="text-[var(--lt-on-surface-var)]">Primary HD extractor</div>
+            <div className="font-semibold text-[var(--lt-on-bg)] mt-0.5">
+              {ytDlpStatus?.ytDlpAvailable ? `yt-dlp ${ytDlpStatus.version || ''}` : 'Built-in InnerTube'}
+            </div>
+          </div>
+          <div className="p-3 rounded-xl bg-[var(--lt-surface-high)]">
+            <div className="text-[var(--lt-on-surface-var)]">HD video + audio merger</div>
+            <div className="font-semibold text-[var(--lt-on-bg)] mt-0.5">
+              {ytDlpStatus?.ffmpegAvailable ? 'FFmpeg ready (1080p MP4)' : 'Direct stream muxed'}
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--lt-surface-high)] text-xs font-mono-num text-[var(--lt-on-bg)]">
-          <span className="truncate">node livetube-local-bridge.mjs</span>
-          <button
-            type="button"
-            onClick={() => {
-              navigator.clipboard?.writeText('node livetube-local-bridge.mjs').catch(() => {});
-              setCopiedCmd(true);
-              window.setTimeout(() => setCopiedCmd(false), 1800);
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--lt-bg)] text-[var(--lt-on-bg)] font-sans text-[11px] font-semibold shrink-0 hover:opacity-80"
-          >
-            <Copy className="w-3 h-3" />
-            <span>{copiedCmd ? 'Copied' : 'Copy'}</span>
-          </button>
-        </div>
-
-        <div className="flex flex-col sm:flex-row gap-2">
-          <input
-            type="url"
-            value={bridgeInput}
-            onChange={(e) => setBridgeInput(e.target.value)}
-            placeholder="http://127.0.0.1:3847"
-            aria-label="Local yt-dlp Bridge URL"
-            className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--lt-bg)] border border-[var(--lt-outline)] text-xs font-mono-num text-[var(--lt-on-bg)] focus:outline-none focus:ring-2 focus:ring-[var(--lt-tertiary)]"
-          />
+        <div className="flex items-center gap-3">
           <button
             type="button"
             disabled={bridgeTesting}
             onClick={async () => {
-              const clean = bridgeInput.trim().replace(/\/+$/, '');
               setBridgeTesting(true);
               setBridgeMsg(null);
-              onUpdateSettings({ localBridgeUrl: clean });
-              const res = onRefreshYtDlp
-                ? await onRefreshYtDlp(clean)
-                : await checkLocalBridgeStatus(clean);
-              if (res.mode === 'local-bridge' && res.available) {
-                setBridgeMsg(`Connected to your local yt-dlp bridge (${res.version || 'ready'}) — downloads now use your home IP!`);
-              } else {
-                setBridgeMsg('Local bridge not detected. Download and run livetube-local-bridge.mjs, then tap Test Connection.');
-              }
+              const res = onRefreshYtDlp ? await onRefreshYtDlp('') : await checkLocalBridgeStatus('');
+              setBridgeMsg(
+                res.available
+                  ? `Built-in download engine is ready (${res.ytDlpAvailable ? 'yt-dlp' : 'InnerTube'}${res.ffmpegAvailable ? ' + FFmpeg HD muxer' : ''}).`
+                  : 'Download engine is temporarily unavailable.'
+              );
               setBridgeTesting(false);
             }}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--lt-primary)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60 whitespace-nowrap shrink-0"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-[var(--lt-on-bg)] text-xs font-semibold disabled:opacity-60 whitespace-nowrap"
           >
             {bridgeTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
-            <span>Test Connection</span>
+            <span>Check Engine Status</span>
           </button>
+          {bridgeMsg && (
+            <p className="text-xs text-[var(--lt-on-surface-var)] leading-relaxed">{bridgeMsg}</p>
+          )}
         </div>
-
-        {bridgeMsg && (
-          <p className="text-xs text-[var(--lt-tertiary)] leading-relaxed">{bridgeMsg}</p>
-        )}
-
-        <p className="text-[11px] text-[var(--lt-on-surface-var)] leading-relaxed">
-          Full project local run: <span className="font-mono-num text-[var(--lt-on-bg)]">npm run local</span> (or double-click <span className="font-mono-num text-[var(--lt-on-bg)]">start-local.bat</span> / <span className="font-mono-num text-[var(--lt-on-bg)]">start-local.sh</span>).
-        </p>
       </section>
 
       {/* Network & Streaming Engine Diagnostics */}

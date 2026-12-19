@@ -52,6 +52,7 @@ import {
 } from '../utils/format';
 import { apiFetchDirectAudioStreams } from '../services/storage';
 import { ChannelAvatar, CompactVideoRowCard } from './VideoCard';
+import { CinemaPlayer, CinemaStats } from './CinemaPlayer';
 
 interface PlayerOverlayProps {
   video: VideoItem | null;
@@ -101,28 +102,60 @@ interface PlayerOverlayProps {
 
 const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
+function isVideoStreamPlayable(stream: VideoStreamOption): boolean {
+  if (!stream.url) return false;
+  if (typeof document === 'undefined') return true;
+  const testVid = document.createElement('video');
+  const fullMime = stream.codec
+    ? `${stream.mimeType}; codecs="${stream.codec}"`
+    : stream.mimeType;
+  const can = testVid.canPlayType(fullMime);
+  if (can === 'probably' || can === 'maybe') return true;
+  // Fall back gently for standard H.264 MP4
+  if (/mp4/i.test(stream.mimeType) && /avc1|h264/i.test(stream.codec)) return true;
+  return false;
+}
+
+function scoreVideoCodecPreference(stream: VideoStreamOption, preferredFormat: PreferredFormat): number {
+  const isH264 = /avc1|h264/i.test(stream.codec) || /mp4/i.test(stream.mimeType);
+  const isVp9 = /vp9|vp09/i.test(stream.codec) || /webm/i.test(stream.mimeType);
+  const isAv1 = /av01|av1/i.test(stream.codec);
+  if (preferredFormat === 'WEBM_VP9') return isVp9 ? 3 : isH264 ? 2 : isAv1 ? 1 : 0;
+  if (preferredFormat === 'MP4_H264') return isH264 ? 3 : isVp9 ? 2 : isAv1 ? 1 : 0;
+  // Auto: prefer universal H.264 first so seeking & hardware decode stay instant
+  return isH264 ? 3 : isVp9 ? 2 : isAv1 ? 1 : 0;
+}
+
 function pickBestVideoStream(
   streams: VideoStreamOption[],
+  hasAudioTrack: boolean,
   preferredFormat: PreferredFormat,
   preferredResolution: PreferredResolution
 ): VideoStreamOption | null {
-  const muxed = streams.filter((s) => !s.isVideoOnly && s.url);
-  if (muxed.length === 0) return null;
+  const valid = streams.filter((s) => s.url && isVideoStreamPlayable(s));
+  const poolBase = valid.length > 0 ? valid : streams.filter((s) => s.url);
+  if (poolBase.length === 0) return null;
 
-  const maxH = PREFERRED_RESOLUTIONS.find((r) => r.id === preferredResolution)?.maxHeight ?? 720;
+  // Allow Dual-Track HD adaptive streams whenever a companion audio track is available!
+  const candidates = hasAudioTrack ? poolBase : poolBase.filter((s) => !s.isVideoOnly);
+  if (candidates.length === 0) return null;
 
-  const formatFiltered =
-    preferredFormat === 'MP4_H264'
-      ? muxed.filter((s) => /mp4/i.test(s.mimeType) || /avc/i.test(s.codec))
-      : preferredFormat === 'WEBM_VP9'
-      ? muxed.filter((s) => /webm/i.test(s.mimeType) || /vp9/i.test(s.codec))
-      : muxed;
-  const pool = formatFiltered.length > 0 ? formatFiltered : muxed;
-  const withinCap = pool.filter((s) => s.height <= maxH);
-  if (withinCap.length > 0) {
-    return withinCap.reduce((best, cur) => (cur.height > best.height ? cur : best));
-  }
-  return pool.reduce((best, cur) => (cur.height < best.height ? cur : best));
+  const maxH = PREFERRED_RESOLUTIONS.find((r) => r.id === preferredResolution)?.maxHeight ?? 1080;
+  const rank = (s: VideoStreamOption) => {
+    const codecScore = scoreVideoCodecPreference(s, preferredFormat);
+    const fitsCap = s.height <= maxH ? 1 : 0;
+    const isMuxed = s.isVideoOnly ? 0 : 1;
+    // Prefer best playable resolution within cap, H.264 hardware decode, then muxed on ties
+    return [fitsCap, fitsCap ? s.height : -s.height, codecScore, isMuxed, s.fps];
+  };
+  return [...candidates].sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    for (let i = 0; i < ra.length; i++) {
+      if (ra[i] !== rb[i]) return rb[i] - ra[i];
+    }
+    return 0;
+  })[0];
 }
 
 // Tiny silent WAV used purely inside user-tap handlers to unlock mobile <audio> autoplay policies
@@ -235,11 +268,21 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const [nativeErrorHint, setNativeErrorHint] = useState<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(true);
+  const [hasStartedPlayback, setHasStartedPlayback] = useState(false);
+  const [hasEnded, setHasEnded] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [bufferedSec, setBufferedSec] = useState(0);
+  const [avDriftMs, setAvDriftMs] = useState<number | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [currentSec, setCurrentSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
   const [playbackSpeed, setPlaybackSpeed] = useState(1.0);
+  const [isLooping, setIsLooping] = useState(false);
+  const [ambientGlow, setAmbientGlow] = useState(true);
+  const [aspectFit, setAspectFit] = useState<'contain' | 'cover'>('contain');
+  const [interactiveEmbed, setInteractiveEmbed] = useState(false);
+  const [showStats, setShowStats] = useState(false);
   const [isTheater, setIsTheater] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPopup, setIsPopup] = useState(false);
@@ -258,6 +301,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const skippedUuidsRef = useRef<Set<string>>(new Set());
   const nativeVideoRef = useRef<HTMLVideoElement | null>(null);
   const nativeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const dualAudioRef = useRef<HTMLAudioElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const viewportContainerRef = useRef<HTMLDivElement | null>(null);
   const watchScrollRef = useRef<HTMLDivElement | null>(null);
@@ -265,6 +309,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const currentSecRef = useRef(0);
   const pendingResumeSecRef = useRef<number | null>(null);
   const audioDirectFetchingRef = useRef(false);
+  const failedDualStreamRef = useRef(false);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
   useEffect(() => {
@@ -338,6 +383,13 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     setAudioCandidateIndex(0);
     setAudioDirectTried(false);
     setAudioEngineFailed(false);
+    setHasStartedPlayback(false);
+    setHasEnded(false);
+    setIsBuffering(false);
+    setBufferedSec(0);
+    setAvDriftMs(null);
+    setInteractiveEmbed(false);
+    failedDualStreamRef.current = false;
     audioDirectFetchingRef.current = false;
     pendingResumeSecRef.current = null;
     setCurrentSec(0);
@@ -348,19 +400,20 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     watchScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }, [video?.id]);
 
-  // Select optimal playback engine & build ranked audio candidate queue when streamDetails arrives
+  // Select optimal playback engine (Dual-Track HD -> Muxed -> Chromeless Cinema Embed)
   useEffect(() => {
     if (!video) return;
     if (!streamDetails || streamDetails.videoId !== video.id) {
       return;
     }
+    const bestAud = pickBestAudioStream(streamDetails.audioStreams);
+    const ranked = buildRankedAudioCandidates(streamDetails.audioStreams, 'proxy');
     const bestVid = pickBestVideoStream(
       streamDetails.videoStreams,
+      Boolean(bestAud),
       preferredFormat,
       preferredResolution
     );
-    const bestAud = pickBestAudioStream(streamDetails.audioStreams);
-    const ranked = buildRankedAudioCandidates(streamDetails.audioStreams, 'proxy');
     setSelectedVideoStream(bestVid);
     setSelectedAudioStream(bestAud);
     setAudioCandidates(ranked);
@@ -381,7 +434,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       } else {
         setEngineMode('YOUTUBE_EMBED_FALLBACK');
       }
-    } else if (bestVid && !bestVid.isVideoOnly) {
+    } else if (bestVid && (!bestVid.isVideoOnly || Boolean(bestAud))) {
       setEngineMode('HTML5_NATIVE');
     } else {
       setEngineMode('YOUTUBE_EMBED_FALLBACK');
@@ -397,6 +450,13 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     }
   }, [offlineMediaUrl]);
 
+  const isDualTrackActive =
+    !offlineMediaUrl &&
+    !isAudioOnly &&
+    engineMode === 'HTML5_NATIVE' &&
+    Boolean(selectedVideoStream?.isVideoOnly) &&
+    Boolean(selectedAudioStream?.url);
+
   // Restore exact resume timestamp when native media loads
   const handleNativeLoadedMetadata = useCallback((el: HTMLMediaElement | null) => {
     if (!el) return;
@@ -406,14 +466,32 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     const handoffSec = pendingResumeSecRef.current;
     if (handoffSec !== null && handoffSec > 1 && (!el.duration || el.duration > handoffSec + 1)) {
       el.currentTime = handoffSec;
+      if (dualAudioRef.current && isDualTrackActive) {
+        dualAudioRef.current.currentTime = handoffSec;
+      }
       pendingResumeSecRef.current = null;
     } else if (savedPositionMs > 3000 && el.duration > savedPositionMs / 1000 + 5) {
-      el.currentTime = savedPositionMs / 1000;
+      const target = savedPositionMs / 1000;
+      el.currentTime = target;
+      if (dualAudioRef.current && isDualTrackActive) {
+        dualAudioRef.current.currentTime = target;
+      }
     }
     el.playbackRate = playbackSpeed;
-    el.volume = volume;
-    el.muted = isMuted;
-  }, [savedPositionMs, playbackSpeed, volume, isMuted]);
+    if (isDualTrackActive) {
+      // Video element stays muted while companion high-quality audio track plays
+      el.muted = true;
+      el.volume = 0;
+      if (dualAudioRef.current) {
+        dualAudioRef.current.playbackRate = playbackSpeed;
+        dualAudioRef.current.volume = volume;
+        dualAudioRef.current.muted = isMuted;
+      }
+    } else {
+      el.volume = volume;
+      el.muted = isMuted;
+    }
+  }, [savedPositionMs, playbackSpeed, volume, isMuted, isDualTrackActive]);
 
   const activeAudioCandidate: AudioCandidate | null = offlineMediaUrl
     ? {
@@ -509,15 +587,47 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     }
   }, [video, audioCandidates.length, unlockAudioElement, tryDirectPipedAudioFallback]);
 
-  // Fallback seamlessly to YouTube Embed if native VIDEO stream 403s or codec fails
+  // Smart Failover Ladder: Dual-Track HD -> Muxed 360p -> Chromeless Cinema Embed
   const handleNativeVideoError = useCallback(() => {
-    if (offlineMediaUrl) return;
-    if (engineMode === 'HTML5_NATIVE' && !isAudioOnly) {
-      setNativeErrorHint('Switched to YouTube Embed Player automatically for smooth playback.');
-      setUseNoCookie(true);
-      setEngineMode('YOUTUBE_EMBED_FALLBACK');
+    if (offlineMediaUrl || isAudioOnly || engineMode !== 'HTML5_NATIVE') return;
+    if (selectedVideoStream?.isVideoOnly && !failedDualStreamRef.current) {
+      failedDualStreamRef.current = true;
+      const muxedFallback = streamDetails?.videoStreams.find((s) => !s.isVideoOnly && s.url);
+      if (muxedFallback) {
+        if (currentSecRef.current > 1) pendingResumeSecRef.current = currentSecRef.current;
+        setSelectedVideoStream(muxedFallback);
+        setNativeErrorHint('Switched to standard direct stream for uninterrupted playback.');
+        return;
+      }
     }
-  }, [engineMode, isAudioOnly, offlineMediaUrl]);
+    setNativeErrorHint('Switched to Cinema Embed failover for smooth playback.');
+    setUseNoCookie(true);
+    setEngineMode('YOUTUBE_EMBED_FALLBACK');
+  }, [engineMode, isAudioOnly, offlineMediaUrl, selectedVideoStream?.isVideoOnly, streamDetails?.videoStreams]);
+
+  // Dual-Track A/V drift correction & buffer sync loop (runs every 450ms when HD dual-track is active)
+  useEffect(() => {
+    if (!isDualTrackActive || isMinimized) {
+      setAvDriftMs(null);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const vid = nativeVideoRef.current;
+      const aud = dualAudioRef.current;
+      if (!vid || !aud) return;
+      const drift = vid.currentTime - aud.currentTime;
+      setAvDriftMs(Math.round(drift * 1000));
+      if (Math.abs(drift) > 0.24 && vid.readyState >= 2 && aud.readyState >= 2) {
+        aud.currentTime = vid.currentTime;
+      }
+      if (!vid.paused && aud.paused && aud.readyState >= 2) {
+        aud.play().catch(() => {});
+      } else if (vid.paused && !aud.paused) {
+        aud.pause();
+      }
+    }, 450);
+    return () => window.clearInterval(timer);
+  }, [isDualTrackActive, isMinimized]);
 
   // Watchdog for stalled native audio (advances candidate cleanly instead of silently failing!)
   useEffect(() => {
@@ -531,7 +641,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     return () => window.clearTimeout(timer);
   }, [offlineMediaUrl, video?.id, useNativeAudioHost, activeAudioCandidate?.src, advanceAudioCandidate]);
 
-  // 4.5s stalled/buffering watchdog for native video playback
+  // 9s stalled/buffering watchdog for native video playback (allows high-bitrate 1080p buffers)
   useEffect(() => {
     if (offlineMediaUrl || !video || isAudioOnly || isMinimized || engineMode !== 'HTML5_NATIVE') return;
     const timer = window.setTimeout(() => {
@@ -539,7 +649,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       if (el && el.readyState < 2) {
         handleNativeVideoError();
       }
-    }, 4500);
+    }, 9000);
     return () => window.clearTimeout(timer);
   }, [video?.id, engineMode, isAudioOnly, isMinimized, selectedVideoStream?.url, handleNativeVideoError]);
 
@@ -558,6 +668,9 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       if (engineMode === 'HTML5_NATIVE' || useNativeAudioHost) {
         const el = useNativeAudioHost ? nativeAudioRef.current : nativeVideoRef.current;
         if (el) el.currentTime = hit.endSeconds;
+        if (!useNativeAudioHost && isDualTrackActive && dualAudioRef.current) {
+          dualAudioRef.current.currentTime = hit.endSeconds;
+        }
       } else {
         iframeRef.current?.contentWindow?.postMessage(
           JSON.stringify({ event: 'command', func: 'seekTo', args: [hit.endSeconds, true] }),
@@ -566,7 +679,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       }
       setSkippedNotice({ segment: hit, returnPositionMs: Math.floor(posSeconds * 1000) });
     },
-    [sponsorSegments, engineMode, useNativeAudioHost]
+    [sponsorSegments, engineMode, useNativeAudioHost, isDualTrackActive]
   );
 
   // Save watch position periodically
@@ -618,11 +731,33 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           if (typeof data.info.duration === 'number' && data.info.duration > 0) {
             setDurationSec(data.info.duration);
           }
+          if (typeof data.info.videoLoadedFraction === 'number') {
+            const total =
+              typeof data.info.duration === 'number' && data.info.duration > 0
+                ? data.info.duration
+                : durationSec;
+            if (total > 0) setBufferedSec(data.info.videoLoadedFraction * total);
+          }
           if (typeof data.info.playerState === 'number') {
-            setIsPlaying(data.info.playerState === 1);
-            if (data.info.playerState === 0 && autoPlayNext) {
-              const next = streamDetails?.relatedVideos?.[0];
-              if (next) onPlayVideo(next, isAudioOnly);
+            const st = data.info.playerState;
+            setIsPlaying(st === 1);
+            setIsBuffering(st === 3);
+            if (st === 1) {
+              setHasStartedPlayback(true);
+              setHasEnded(false);
+            } else if (st === 0) {
+              if (isLooping) {
+                iframeRef.current?.contentWindow?.postMessage(
+                  JSON.stringify({ event: 'command', func: 'seekTo', args: [0, true] }),
+                  '*'
+                );
+                iframeRef.current?.contentWindow?.postMessage(
+                  JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+                  '*'
+                );
+              } else {
+                setHasEnded(true);
+              }
             }
           }
         }
@@ -644,17 +779,36 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       window.removeEventListener('message', onMessage);
       window.clearInterval(ping);
     };
-  }, [engineMode, video, reportProgress, autoPlayNext, streamDetails, onPlayVideo, isAudioOnly]);
+  }, [engineMode, video, reportProgress, autoPlayNext, streamDetails, onPlayVideo, isAudioOnly, isLooping, useNoCookie, durationSec]);
 
-  // Apply playback speed & volume to native media
+  // Apply playback speed & volume to native media (including dual-track audio)
   useEffect(() => {
-    const el = useNativeAudioHost ? nativeAudioRef.current : nativeVideoRef.current;
-    if (el) {
-      el.playbackRate = playbackSpeed;
-      el.volume = volume;
-      el.muted = isMuted;
-    }
-    if (engineMode !== 'HTML5_NATIVE' && !useNativeAudioHost) {
+    if (useNativeAudioHost) {
+      const el = nativeAudioRef.current;
+      if (el) {
+        el.playbackRate = playbackSpeed;
+        el.volume = volume;
+        el.muted = isMuted;
+      }
+    } else if (engineMode === 'HTML5_NATIVE') {
+      const vid = nativeVideoRef.current;
+      const aud = dualAudioRef.current;
+      if (vid) {
+        vid.playbackRate = playbackSpeed;
+        if (isDualTrackActive) {
+          vid.muted = true;
+          vid.volume = 0;
+        } else {
+          vid.volume = volume;
+          vid.muted = isMuted;
+        }
+      }
+      if (aud && isDualTrackActive) {
+        aud.playbackRate = playbackSpeed;
+        aud.volume = volume;
+        aud.muted = isMuted;
+      }
+    } else {
       iframeRef.current?.contentWindow?.postMessage(
         JSON.stringify({ event: 'command', func: 'setPlaybackRate', args: [playbackSpeed] }),
         '*'
@@ -668,17 +822,25 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         '*'
       );
     }
-  }, [playbackSpeed, volume, isMuted, useNativeAudioHost, engineMode]);
+  }, [playbackSpeed, volume, isMuted, useNativeAudioHost, engineMode, isDualTrackActive]);
 
   const togglePlayPause = useCallback(() => {
+    setHasEnded(false);
     if (useNativeAudioHost || (engineMode === 'HTML5_NATIVE' && !isAudioOnly)) {
       const el = useNativeAudioHost ? nativeAudioRef.current : nativeVideoRef.current;
       if (!el) return;
       if (el.paused) {
         el.play().catch(() => {});
+        if (isDualTrackActive && dualAudioRef.current) {
+          dualAudioRef.current.currentTime = el.currentTime;
+          dualAudioRef.current.play().catch(() => {});
+        }
         setIsPlaying(true);
       } else {
         el.pause();
+        if (isDualTrackActive && dualAudioRef.current) {
+          dualAudioRef.current.pause();
+        }
         setIsPlaying(false);
       }
     } else {
@@ -687,16 +849,21 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         JSON.stringify({ event: 'command', func, args: [] }),
         '*'
       );
+      setHasStartedPlayback(true);
       setIsPlaying(!isPlaying);
     }
-  }, [engineMode, isAudioOnly, isPlaying, useNativeAudioHost]);
+  }, [engineMode, isAudioOnly, isPlaying, useNativeAudioHost, isDualTrackActive]);
 
   const seekToSeconds = useCallback(
     (sec: number) => {
       const clamped = Math.max(0, durationSec > 0 ? Math.min(sec, durationSec) : sec);
+      setHasEnded(false);
       if (useNativeAudioHost || (engineMode === 'HTML5_NATIVE' && !isAudioOnly)) {
         const el = useNativeAudioHost ? nativeAudioRef.current : nativeVideoRef.current;
         if (el) el.currentTime = clamped;
+        if (isDualTrackActive && dualAudioRef.current) {
+          dualAudioRef.current.currentTime = clamped;
+        }
       } else {
         iframeRef.current?.contentWindow?.postMessage(
           JSON.stringify({ event: 'command', func: 'seekTo', args: [clamped, true] }),
@@ -706,7 +873,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       setCurrentSec(clamped);
       currentSecRef.current = clamped;
     },
-    [engineMode, isAudioOnly, durationSec, useNativeAudioHost]
+    [engineMode, isAudioOnly, durationSec, useNativeAudioHost, isDualTrackActive]
   );
 
   // Fullscreen handler
@@ -727,7 +894,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Keyboard shortcuts when expanded
+  // Keyboard shortcuts when expanded (full studio controls + 0-9 percentage seek)
   useEffect(() => {
     if (!video || isMinimized) return;
     const onKey = (e: KeyboardEvent) => {
@@ -740,19 +907,28 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         seekToSeconds(currentSec - 10);
       } else if (e.key.toLowerCase() === 'l' || e.key === 'ArrowRight') {
         seekToSeconds(currentSec + 10);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setVolume((v) => Math.min(1, Number((v + 0.05).toFixed(2))));
+        setIsMuted(false);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setVolume((v) => Math.max(0, Number((v - 0.05).toFixed(2))));
       } else if (e.key.toLowerCase() === 'm') {
         setIsMuted((m) => !m);
       } else if (e.key.toLowerCase() === 'f') {
         toggleFullscreen();
       } else if (e.key.toLowerCase() === 't') {
         setIsTheater((t) => !t);
+      } else if (/^[0-9]$/.test(e.key) && durationSec > 0) {
+        seekToSeconds((Number(e.key) / 10) * durationSec);
       } else if (e.key === 'Escape' && isFullscreen) {
         setIsFullscreen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [video, isMinimized, togglePlayPause, seekToSeconds, currentSec, toggleFullscreen, isFullscreen]);
+  }, [video, isMinimized, togglePlayPause, seekToSeconds, currentSec, toggleFullscreen, isFullscreen, durationSec]);
 
   // PWA Background Play: Full Media Session API for lock-screen notification & Bluetooth controls
   const playNextTrack = useCallback(() => {
@@ -924,11 +1100,14 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       ? 'https://www.youtube.com'
       : 'https://www.youtube-nocookie.com';
   const startParam = savedPositionMs > 3000 ? `&start=${Math.floor(savedPositionMs / 1000)}` : '';
-  // Omit strict origin param on YOUTUBE_WEB_FALLBACK to avoid Error 152-4 / 153 on Vercel & sandboxed iframes
+  // Chromeless params hide YouTube's built-in seekbar, annotations, share/settings chrome & keyboard traps
+  const chromeParams = interactiveEmbed
+    ? 'controls=1&rel=0&playsinline=1&enablejsapi=1'
+    : 'controls=0&modestbranding=1&rel=0&iv_load_policy=3&disablekb=1&fs=0&playsinline=1&enablejsapi=1';
   const embedSrc =
     engineMode === 'YOUTUBE_WEB_FALLBACK'
-      ? `${embedHost}/embed/${video.id}?autoplay=1&rel=0&playsinline=1&enablejsapi=1${startParam}`
-      : `${embedHost}/embed/${video.id}?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(
+      ? `${embedHost}/embed/${video.id}?autoplay=1&${chromeParams}${startParam}`
+      : `${embedHost}/embed/${video.id}?autoplay=1&${chromeParams}&origin=${encodeURIComponent(
           window.location.origin
         )}${startParam}`;
 
@@ -937,6 +1116,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     : selectedVideoStream
     ? buildStreamProxyUrl(selectedVideoStream.url, selectedVideoStream.clientType)
     : '';
+  const dualAudioSrc =
+    isDualTrackActive && selectedAudioStream?.url
+      ? buildStreamProxyUrl(selectedAudioStream.url, selectedAudioStream.clientType)
+      : '';
   const isWaitingForStreamDetails =
     isLoading && !offlineMediaUrl && streamDetails?.videoId !== video.id;
   const nativeAudioSrc = activeAudioCandidate?.src || '';
@@ -948,10 +1131,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       ? `Audio · ${activeAudioCandidate?.source === 'direct' ? 'Direct' : 'Proxy'} ${/mp4/i.test(activeAudioCandidate?.mimeType || '') ? 'M4A' : 'WebM'}`
       : 'Audio · Embed'
     : engineMode === 'HTML5_NATIVE'
-    ? `Native Proxy${selectedVideoStream ? ` · ${selectedVideoStream.qualityLabel}` : ''}`
+    ? `${isDualTrackActive ? 'Direct HD' : 'Direct Proxy'}${selectedVideoStream ? ` · ${selectedVideoStream.qualityLabel}` : ''}`
     : engineMode === 'YOUTUBE_WEB_FALLBACK'
-    ? 'YouTube Embed'
-    : 'No-Cookie Embed';
+    ? 'Cinema Embed (Web)'
+    : 'Cinema Embed';
 
   const cycleEngine = () => {
     setNativeErrorHint(null);
@@ -1009,11 +1192,58 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         }}
         onEnded={(e) => {
           if (e.currentTarget.getAttribute('src')?.startsWith('data:audio/wav')) return;
-          if (autoPlayNext) playNextTrack();
+          if (isLooping) {
+            e.currentTarget.currentTime = 0;
+            e.currentTarget.play().catch(() => {});
+          } else if (autoPlayNext) {
+            playNextTrack();
+          } else {
+            setHasEnded(true);
+          }
         }}
         onError={advanceAudioCandidate}
         className="hidden"
       />
+      {/* Companion high-quality audio element for Dual-Track HD native video playback */}
+      {isDualTrackActive && dualAudioSrc && (
+        <audio
+          ref={dualAudioRef}
+          src={dualAudioSrc}
+          playsInline
+          preload="auto"
+          onLoadedMetadata={(e) => {
+            const aud = e.currentTarget;
+            aud.playbackRate = playbackSpeed;
+            aud.volume = volume;
+            aud.muted = isMuted;
+            const vid = nativeVideoRef.current;
+            if (vid && vid.currentTime > 0.3) {
+              aud.currentTime = vid.currentTime;
+            }
+          }}
+          onCanPlay={(e) => {
+            const vid = nativeVideoRef.current;
+            if (vid && !vid.paused && e.currentTarget.paused) {
+              e.currentTarget.currentTime = vid.currentTime;
+              e.currentTarget.play().catch(() => {});
+            }
+          }}
+          onWaiting={() => {
+            setIsBuffering(true);
+            if (nativeVideoRef.current && !nativeVideoRef.current.paused) {
+              nativeVideoRef.current.pause();
+            }
+          }}
+          onPlaying={() => {
+            setIsBuffering(false);
+            if (isPlaying && nativeVideoRef.current?.paused) {
+              nativeVideoRef.current.play().catch(() => {});
+            }
+          }}
+          onError={() => handleNativeVideoError()}
+          className="hidden"
+        />
+      )}
       {shouldMountHiddenAudioIframe && (
         <iframe
           ref={iframeRef}
@@ -1028,136 +1258,201 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     </>
   );
 
-  const renderViewport = () => (
-    <div
-      ref={viewportContainerRef}
-      className="relative w-full h-full bg-black overflow-hidden flex items-center justify-center select-none"
-    >
-      {isWaitingForStreamDetails ? (
-        <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-white">
-          <Loader2 className="w-9 h-9 text-[var(--lt-primary)] animate-spin" />
-          <span className="text-sm text-white/70">Preparing player…</span>
-        </div>
-      ) : isAudioOnly ? (
-        <div className="relative w-full h-full flex items-center justify-center">
-          <img
-            src={video.thumbnailUrl}
-            alt={video.title}
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover opacity-50 blur-xs scale-105"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/92 via-black/55 to-black/35 flex flex-col items-center justify-center text-white px-4 text-center">
-            <div className="w-16 h-16 rounded-full bg-white/15 backdrop-blur-sm flex items-center justify-center mb-3">
-              <Headphones className="w-8 h-8" />
-            </div>
-            <div className="text-sm font-semibold">
-              {offlineMediaUrl
-                ? 'Offline Audio Playing'
-                : useNativeAudioHost
-                ? 'Lock-Screen Audio Active'
-                : 'Embed Audio Fallback'}
-            </div>
-            <div className="text-[11px] text-white/75 mt-1 max-w-sm">
-              {offlineMediaUrl
-                ? `Saved in Device Storage · ${offlineFormatLabel || 'Local Copy'} · Works with zero internet`
-                : useNativeAudioHost
-                ? `${activeAudioCandidate?.source === 'direct' ? 'Direct Browser Stream' : 'Proxied Stream'} · ${
-                    /mp4/i.test(activeAudioCandidate?.mimeType || '') ? 'AAC / M4A' : 'Opus / WebM'
-                  } · Safe for screen-off`
-                : 'Keep screen on in embed mode, or retry direct audio.'}
-            </div>
-            <div className="text-xs text-white/85 mt-1.5 max-w-sm truncate font-medium">{video.title}</div>
-            <div className="mt-4 flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => (currentSec > 4 || !onPlayPrevious ? seekToSeconds(0) : onPlayPrevious())}
-                aria-label="Previous"
-                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition-colors"
-              >
-                <SkipBack className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => seekToSeconds(currentSec - 10)}
-                aria-label="Rewind 10 seconds"
-                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition-colors"
-              >
-                <RotateCcw className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={togglePlayPause}
-                aria-label="Play or pause"
-                className="w-14 h-14 rounded-full bg-[var(--lt-primary)] hover:opacity-90 flex items-center justify-center shadow-lg transition-opacity"
-              >
-                {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => seekToSeconds(currentSec + 10)}
-                aria-label="Forward 10 seconds"
-                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition-colors"
-              >
-                <RotateCw className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={playNextTrack}
-                aria-label="Next"
-                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition-colors"
-              >
-                <SkipForward className="w-4 h-4" />
-              </button>
-            </div>
-            {!useNativeAudioHost && (
-              <button
-                type="button"
-                onClick={handleRetryDirectAudio}
-                className="mt-3 px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-semibold transition-colors"
-              >
-                Retry Direct Audio
-              </button>
-            )}
-          </div>
-        </div>
-      ) : engineMode === 'HTML5_NATIVE' && nativeVideoSrc ? (
-        <video
-          ref={nativeVideoRef}
-          src={nativeVideoSrc}
-          poster={video.thumbnailUrl}
-          autoPlay
-          playsInline
-          preload="auto"
-          onClick={togglePlayPause}
-          onLoadedMetadata={(e) => handleNativeLoadedMetadata(e.currentTarget)}
-          onTimeUpdate={(e) => reportProgress((e.target as HTMLVideoElement).currentTime)}
-          onPlay={() => setIsPlaying(true)}
-          onPause={() => setIsPlaying(false)}
-          onEnded={() => {
-            if (autoPlayNext) playNextTrack();
-          }}
-          onError={handleNativeVideoError}
-          className="w-full h-full object-contain cursor-pointer"
-        />
-      ) : (
-        <iframe
-          ref={iframeRef}
-          key={`${video.id}_${embedHost}`}
-          src={embedSrc}
-          title={video.title}
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-          allowFullScreen
-          referrerPolicy="strict-origin-when-cross-origin"
-          className="w-full h-full border-0"
-        />
-      )}
+  const nextRelatedVideo =
+    (streamDetails?.relatedVideos || []).find((r) => r.id !== video.id) || null;
 
-      {isLoading && !isWaitingForStreamDetails && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/40">
-          <Loader2 className="w-9 h-9 text-[var(--lt-primary)] animate-spin" />
-        </div>
+  const cinemaStats: CinemaStats = {
+    engineLabel: isDualTrackActive
+      ? 'Dual-Track HD Proxy'
+      : engineMode === 'HTML5_NATIVE'
+      ? offlineMediaUrl
+        ? 'Offline Storage'
+        : 'Direct Muxed Proxy'
+      : engineMode === 'YOUTUBE_WEB_FALLBACK'
+      ? 'Cinema Embed (Web)'
+      : 'Cinema Embed (No-Cookie)',
+    resolution:
+      isAudioOnly
+        ? 'Audio Only'
+        : selectedVideoStream && engineMode === 'HTML5_NATIVE'
+        ? selectedVideoStream.qualityLabel
+        : 'Adaptive HD',
+    codec:
+      isAudioOnly
+        ? /mp4/i.test(activeAudioCandidate?.mimeType || '')
+          ? 'AAC / M4A'
+          : 'Opus / WebM'
+        : selectedVideoStream && engineMode === 'HTML5_NATIVE'
+        ? `${selectedVideoStream.codec || selectedVideoStream.mimeType}`
+        : 'IFrame H.264 / VP9',
+    fps: engineMode === 'HTML5_NATIVE' && selectedVideoStream ? selectedVideoStream.fps : 0,
+    bufferedAhead: Math.max(0, bufferedSec - currentSec),
+    driftMs: isDualTrackActive ? avDriftMs : null,
+    droppedFrames:
+      engineMode === 'HTML5_NATIVE' && nativeVideoRef.current
+        ? (nativeVideoRef.current as any).getVideoPlaybackQuality?.()?.droppedVideoFrames ?? null
+        : null,
+    isDualTrack: isDualTrackActive
+  };
+
+  const handleShareTimestamp = (sec: number) => {
+    const url = `${window.location.origin}/watch?v=${encodeURIComponent(video.id)}${sec > 2 ? `&t=${sec}` : ''}`;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    } else {
+      onShare(video);
+    }
+  };
+
+  const handleReplay = () => {
+    setHasEnded(false);
+    seekToSeconds(0);
+    if (engineMode === 'HTML5_NATIVE' && !isAudioOnly) {
+      nativeVideoRef.current?.play().catch(() => {});
+      if (isDualTrackActive && dualAudioRef.current) {
+        dualAudioRef.current.currentTime = 0;
+        dualAudioRef.current.play().catch(() => {});
+      }
+    } else if (useNativeAudioHost) {
+      nativeAudioRef.current?.play().catch(() => {});
+    } else {
+      iframeRef.current?.contentWindow?.postMessage(
+        JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+        '*'
+      );
+    }
+    setIsPlaying(true);
+  };
+
+  const handleSelectStream = (stream: VideoStreamOption) => {
+    const sec = currentSecRef.current;
+    if (sec > 1) pendingResumeSecRef.current = sec;
+    handleSwitchAudioOnly(false);
+    failedDualStreamRef.current = false;
+    setSelectedVideoStream(stream);
+    setEngineMode('HTML5_NATIVE');
+    setNativeErrorHint(null);
+  };
+
+  const renderViewport = (compactPopup = false) => (
+    <CinemaPlayer
+      video={video}
+      channelName={channelName}
+      channelAvatar={channelAvatar}
+      engineMode={engineMode}
+      isAudioOnly={isAudioOnly}
+      isDualTrack={isDualTrackActive}
+      isCompactPopup={compactPopup}
+      isWaitingForStream={isWaitingForStreamDetails}
+      isLoading={isLoading}
+      isBuffering={isBuffering}
+      isPlaying={isPlaying}
+      hasStartedPlayback={hasStartedPlayback}
+      hasEnded={hasEnded}
+      isMuted={isMuted}
+      volume={volume}
+      currentSec={currentSec}
+      durationSec={durationSec}
+      bufferedSec={bufferedSec}
+      playbackSpeed={playbackSpeed}
+      isLooping={isLooping}
+      isTheater={isTheater}
+      isFullscreen={isFullscreen}
+      ambientGlow={ambientGlow}
+      aspectFit={aspectFit}
+      interactiveEmbed={interactiveEmbed}
+      showStats={showStats}
+      offlineMediaUrl={offlineMediaUrl}
+      offlineFormatLabel={offlineFormatLabel}
+      useNativeAudioHost={useNativeAudioHost}
+      selectedVideoStream={selectedVideoStream}
+      availableVideoStreams={(streamDetails?.videoStreams || []).filter((s) =>
+        selectedAudioStream ? true : !s.isVideoOnly
       )}
-    </div>
+      sponsorSegments={sponsorSegments}
+      chapters={chapters}
+      nextVideo={nextRelatedVideo}
+      autoPlayNext={autoPlayNext}
+      embedSrc={embedSrc}
+      embedHost={embedHost}
+      nativeVideoSrc={nativeVideoSrc}
+      stats={cinemaStats}
+      nativeVideoRef={nativeVideoRef}
+      iframeRef={iframeRef}
+      viewportContainerRef={viewportContainerRef}
+      onTogglePlayPause={togglePlayPause}
+      onSeek={seekToSeconds}
+      onSetVolume={(v) => {
+        setVolume(v);
+        if (v > 0 && isMuted) setIsMuted(false);
+        if (v === 0) setIsMuted(true);
+      }}
+      onToggleMute={() => setIsMuted((m) => !m)}
+      onSetSpeed={setPlaybackSpeed}
+      onToggleLoop={() => setIsLooping((l) => !l)}
+      onToggleTheater={() => setIsTheater((t) => !t)}
+      onToggleFullscreen={toggleFullscreen}
+      onTogglePopup={() => {
+        setIsPopup(true);
+        handleMinimizeAction(true);
+      }}
+      onToggleAudioOnly={handleSwitchAudioOnly}
+      onToggleAmbientGlow={() => setAmbientGlow((g) => !g)}
+      onToggleAspectFit={() => setAspectFit((a) => (a === 'contain' ? 'cover' : 'contain'))}
+      onToggleInteractiveEmbed={() => setInteractiveEmbed((i) => !i)}
+      onToggleStats={() => setShowStats((s) => !s)}
+      onSelectStream={handleSelectStream}
+      onCycleEngine={cycleEngine}
+      onRetryDirectAudio={handleRetryDirectAudio}
+      onPlayNext={playNextTrack}
+      onPlayPrevious={onPlayPrevious}
+      onReplay={handleReplay}
+      onShareTimestamp={handleShareTimestamp}
+      onNativeLoadedMetadata={(el) => handleNativeLoadedMetadata(el)}
+      onNativeTimeUpdate={(sec) => reportProgress(sec)}
+      onNativePlay={() => {
+        setIsPlaying(true);
+        setHasStartedPlayback(true);
+        setHasEnded(false);
+        setIsBuffering(false);
+        if (isDualTrackActive && dualAudioRef.current && dualAudioRef.current.paused) {
+          dualAudioRef.current.currentTime = nativeVideoRef.current?.currentTime || 0;
+          dualAudioRef.current.play().catch(() => {});
+        }
+      }}
+      onNativePause={() => {
+        setIsPlaying(false);
+        if (isDualTrackActive && dualAudioRef.current && !dualAudioRef.current.paused) {
+          dualAudioRef.current.pause();
+        }
+      }}
+      onNativeEnded={() => {
+        if (isLooping) {
+          handleReplay();
+        } else {
+          setIsPlaying(false);
+          setHasEnded(true);
+        }
+      }}
+      onNativeError={handleNativeVideoError}
+      onNativeWaiting={() => setIsBuffering(true)}
+      onNativeCanPlay={() => setIsBuffering(false)}
+      onNativeProgress={(el) => {
+        if (el.buffered.length > 0) {
+          setBufferedSec(el.buffered.end(el.buffered.length - 1));
+        }
+      }}
+      onNativeSeeking={() => {
+        if (isDualTrackActive && dualAudioRef.current && nativeVideoRef.current) {
+          dualAudioRef.current.currentTime = nativeVideoRef.current.currentTime;
+        }
+      }}
+      onNativeSeeked={() => {
+        if (isDualTrackActive && dualAudioRef.current && nativeVideoRef.current) {
+          dualAudioRef.current.currentTime = nativeVideoRef.current.currentTime;
+        }
+      }}
+    />
   );
 
   // FLOATING DRAGGABLE POPUP PLAYER
@@ -1170,7 +1465,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           className="fixed z-50 w-[300px] sm:w-[340px] rounded-2xl overflow-hidden bg-[var(--lt-surface-high)] border border-[var(--lt-outline)] shadow-2xl"
         >
           <div className="w-full aspect-video bg-black relative">
-            {renderViewport()}
+            {renderViewport(true)}
             <div
               onPointerDown={(e) => {
                 (e.target as HTMLElement).setPointerCapture(e.pointerId);
@@ -1397,120 +1692,15 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       {/* Main Watch Layout */}
       <div className="max-w-[1680px] mx-auto px-0 lg:px-6 pt-0 lg:pt-5 pb-16">
         <div className={`flex flex-col ${isTheater ? '' : 'lg:flex-row'} gap-6`}>
-          {/* Left Column: Player + Transport + Meta + Actions + Description */}
+          {/* Left Column: Pro Cinema Player + Notices + Meta + Actions + Description */}
           <div className={`flex-1 min-w-0 ${isTheater ? 'w-full' : ''}`}>
             <div
-              className={`w-full bg-black lg:rounded-2xl overflow-hidden ${
-                isTheater ? 'aspect-video max-h-[72vh]' : 'aspect-video'
+              className={`w-full relative ${
+                isTheater ? 'aspect-video max-h-[76vh]' : 'aspect-video'
               }`}
             >
-              {renderViewport()}
+              {renderViewport(false)}
             </div>
-
-            {/* Native Transport Controls + SponsorBlock Seekbar Markers */}
-            {(useNativeAudioHost || (engineMode === 'HTML5_NATIVE' && !isAudioOnly)) && (
-              <div className="px-3 sm:px-0 pt-3">
-                <div className="relative h-6 flex items-center">
-                  <div className="w-full h-1.5 rounded-full bg-[var(--lt-surface-highest)] relative overflow-hidden">
-                    {/* SponsorBlock segment markers */}
-                    {durationSec > 1 &&
-                      sponsorSegments.map((seg) => {
-                        const cat = SPONSOR_CATEGORIES.find((c) => c.apiKey === seg.categoryKey);
-                        const left = Math.min(100, (seg.startSeconds / durationSec) * 100);
-                        const width = Math.max(0.8, ((seg.endSeconds - seg.startSeconds) / durationSec) * 100);
-                        return (
-                          <div
-                            key={seg.uuid}
-                            title={cat?.displayName || seg.categoryKey}
-                            className="absolute top-0 bottom-0 opacity-90"
-                            style={{
-                              left: `${left}%`,
-                              width: `${width}%`,
-                              backgroundColor: cat?.color || '#00D400'
-                            }}
-                          />
-                        );
-                      })}
-                    <div
-                      className="absolute top-0 bottom-0 left-0 bg-[var(--lt-primary)]"
-                      style={{
-                        width: `${durationSec > 0 ? Math.min(100, (currentSec / durationSec) * 100) : 0}%`
-                      }}
-                    />
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={Math.max(durationSec, 1)}
-                    step={0.5}
-                    value={Math.min(currentSec, Math.max(durationSec, 1))}
-                    onChange={(e) => seekToSeconds(Number(e.target.value))}
-                    aria-label="Seek video"
-                    className="absolute inset-0 w-full opacity-0 cursor-pointer"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2 mt-1">
-                  <div className="flex items-center gap-1 sm:gap-2">
-                    <button
-                      type="button"
-                      onClick={togglePlayPause}
-                      className="p-2 rounded-full hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
-                      aria-label="Play or pause"
-                    >
-                      {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => seekToSeconds(currentSec - 10)}
-                      className="p-2 rounded-full hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
-                      aria-label="Rewind 10 seconds"
-                    >
-                      <RotateCcw className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => seekToSeconds(currentSec + 10)}
-                      className="p-2 rounded-full hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
-                      aria-label="Forward 10 seconds"
-                    >
-                      <RotateCw className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsMuted((m) => !m)}
-                      className="p-2 rounded-full hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
-                      aria-label="Mute or unmute"
-                    >
-                      {isMuted || volume === 0 ? (
-                        <VolumeX className="w-4 h-4" />
-                      ) : (
-                        <Volume2 className="w-4 h-4" />
-                      )}
-                    </button>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={isMuted ? 0 : volume}
-                      onChange={(e) => {
-                        setVolume(Number(e.target.value));
-                        if (Number(e.target.value) > 0) setIsMuted(false);
-                      }}
-                      className="hidden sm:block w-20 accent-[var(--lt-primary)]"
-                      aria-label="Volume"
-                    />
-                    <span className="text-xs font-mono-num text-[var(--lt-on-surface-var)] ml-1">
-                      {formatDuration(currentSec) || '0:00'} / {formatDuration(durationSec) || '0:00'}
-                    </span>
-                  </div>
-                  <div className="text-xs font-mono-num text-[var(--lt-on-surface-var)]">
-                    {playbackSpeed}x
-                  </div>
-                </div>
-              </div>
-            )}
 
             {/* SponsorBlock Skip Notice */}
             {skippedNotice && (
@@ -1792,7 +1982,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       {/* Quality & Player Engine Modal */}
       {showQualityModal && (
         <Modal title="Quality & Player Engine" onClose={() => setShowQualityModal(false)}>
-          <div className="space-y-2">
+          <div className="space-y-2 max-h-80 overflow-y-auto lt-scrollbar pr-1">
             <button
               type="button"
               onClick={() => {
@@ -1801,33 +1991,34 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               }}
               className="w-full px-4 py-2.5 rounded-xl border border-[var(--lt-outline)] text-sm font-medium text-left hover:bg-white/10"
             >
-              Audio Only (Background Play)
+              Audio Only (Studio Background Play)
             </button>
-            {videoDownloadOptions.map((s) => (
-              <button
-                key={`${s.qualityLabel}_${s.mimeType}_${s.bitrate}`}
-                type="button"
-                onClick={() => {
-                  handleSwitchAudioOnly(false);
-                  setSelectedVideoStream(s);
-                  setEngineMode('HTML5_NATIVE');
-                  setNativeErrorHint(null);
-                  setShowQualityModal(false);
-                }}
-                className={`w-full px-4 py-2.5 rounded-xl border text-sm font-medium text-left hover:bg-white/10 ${
-                  engineMode === 'HTML5_NATIVE' && !isAudioOnly && selectedVideoStream?.url === s.url
-                    ? 'border-[var(--lt-primary)] text-[var(--lt-primary)]'
-                    : 'border-[var(--lt-outline)] text-[var(--lt-on-bg)]'
-                }`}
-              >
-                {s.qualityLabel} · {/mp4/i.test(s.mimeType) ? 'MP4/H.264' : 'WebM'} ({s.fps}fps) — Native Proxy
-              </button>
-            ))}
+            {(streamDetails?.videoStreams || [])
+              .filter((s) => s.url && (selectedAudioStream ? true : !s.isVideoOnly))
+              .sort((a, b) => b.height - a.height || (a.isVideoOnly ? 1 : 0) - (b.isVideoOnly ? 1 : 0))
+              .map((s) => (
+                <button
+                  key={`${s.qualityLabel}_${s.codec}_${s.isVideoOnly ? 'vo' : 'mx'}_${s.bitrate}`}
+                  type="button"
+                  onClick={() => {
+                    handleSelectStream(s);
+                    setShowQualityModal(false);
+                  }}
+                  className={`w-full px-4 py-2.5 rounded-xl border text-sm font-medium text-left hover:bg-white/10 ${
+                    engineMode === 'HTML5_NATIVE' && !isAudioOnly && selectedVideoStream?.url === s.url
+                      ? 'border-[var(--lt-primary)] text-[var(--lt-primary)]'
+                      : 'border-[var(--lt-outline)] text-[var(--lt-on-bg)]'
+                  }`}
+                >
+                  {s.qualityLabel} · {/avc1|h264/i.test(s.codec) ? 'H.264' : /vp9/i.test(s.codec) ? 'VP9' : /av01/i.test(s.codec) ? 'AV1' : /mp4/i.test(s.mimeType) ? 'MP4' : 'WebM'} ({s.fps}fps) — {s.isVideoOnly ? 'Direct Dual-Track HD' : 'Direct Muxed'}
+                </button>
+              ))}
             <button
               type="button"
               onClick={() => {
                 handleSwitchAudioOnly(false);
                 setUseNoCookie(true);
+                setInteractiveEmbed(false);
                 setEngineMode('YOUTUBE_EMBED_FALLBACK');
                 setNativeErrorHint(null);
                 setShowQualityModal(false);
@@ -1838,13 +2029,14 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
                   : 'border-[var(--lt-outline)] text-[var(--lt-on-bg)]'
               }`}
             >
-              YouTube No-Cookie Embed (Recommended Fallback)
+              Cinema Embed (No-Cookie · Custom Controls)
             </button>
             <button
               type="button"
               onClick={() => {
                 handleSwitchAudioOnly(false);
                 setUseNoCookie(false);
+                setInteractiveEmbed(false);
                 setEngineMode('YOUTUBE_WEB_FALLBACK');
                 setNativeErrorHint(null);
                 setShowQualityModal(false);
@@ -1855,7 +2047,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
                   : 'border-[var(--lt-outline)] text-[var(--lt-on-bg)]'
               }`}
             >
-              Standard YouTube Embed Player
+              Cinema Embed (Standard · Custom Controls)
             </button>
           </div>
         </Modal>
@@ -1888,123 +2080,100 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
       {/* Download Offline Modal */}
       {showDownloadModal && (
-        <Modal title="Save for Offline Play" onClose={() => setShowDownloadModal(false)}>
+        <Modal title="Download Video or Audio" onClose={() => setShowDownloadModal(false)}>
           <div className="mb-4 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--lt-surface-high)] text-[11px] text-[var(--lt-on-surface-var)]">
             <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-              {ytDlpAvailable ? (
-                <>
-                  <HardDrive className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span className="text-emerald-500 font-semibold">
-                    {ytDlpMode === 'local-bridge' ? 'Local Bridge' : 'yt-dlp'} {ytDlpVersion ? `v${ytDlpVersion}` : 'Ready'}
-                  </span>
-                  <span className="truncate">· Saved to device storage</span>
-                </>
-              ) : (
-                <>
-                  <WifiOff className="w-3.5 h-3.5 text-[var(--lt-primary)] shrink-0" />
-                  <span>Stored privately in browser storage for offline play</span>
-                </>
-              )}
+              <HardDrive className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span className="text-emerald-500 font-semibold">
+                Built-in HD Engine{ytDlpVersion ? ` · ${ytDlpVersion}` : ' · Ready'}
+              </span>
+              <span className="truncate">· Save offline or download file directly</span>
             </span>
-            <a
-              href="/downloads/livetube-local-bridge.mjs"
-              download="livetube-local-bridge.mjs"
-              className="text-[var(--lt-tertiary)] font-semibold hover:underline whitespace-nowrap shrink-0"
-            >
-              Get local bridge
-            </a>
           </div>
 
-          {videoDownloadOptions.length === 0 && audioDownloadOptions.length === 0 && !ytDlpAvailable ? (
-            <p className="text-sm text-[var(--lt-on-surface-var)] leading-relaxed">
-              Direct downloadable streams were not provided for this video, and yt-dlp is unavailable on this deployment. Download the local bridge above (or run <span className="font-mono-num text-[var(--lt-on-bg)]">npm run local</span>) to download directly with yt-dlp on your own IP.
-            </p>
-          ) : (
-            <div className="space-y-4 max-h-80 overflow-y-auto pr-1">
-              {ytDlpAvailable && (
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-emerald-500">
-                    {ytDlpMode === 'local-bridge' ? 'Local PC yt-dlp Bridge' : 'yt-dlp Engine (Offline + File)'}
-                  </div>
-                  <div className="space-y-1.5">
-                    {([
-                      { key: '1080', label: '1080p Full HD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
-                      { key: '720', label: '720p HD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
-                      { key: '480', label: '480p SD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
-                      { key: '360', label: '360p Compact MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
-                      { key: 'audio_m4a', label: 'Audio Best M4A', mime: 'audio/mp4', audio: true, ext: 'm4a' },
-                      { key: 'audio_opus', label: 'Audio Opus WebM', mime: 'audio/webm', audio: true, ext: 'webm' }
-                    ] as const).map((opt) => {
-                      const targetDetails: StreamDetails = streamDetails || {
-                        videoId: video.id,
-                        title: video.title,
-                        description: video.description || '',
-                        channelName: video.channelName,
-                        channelId: video.channelId,
-                        channelAvatarUrl: video.channelAvatarUrl || '',
-                        subscriberCount: 0,
-                        viewsCount: video.viewsCount,
-                        likesCount: 0,
-                        durationSeconds: video.durationSeconds,
-                        uploadDate: video.publishedText,
-                        thumbnailUrl: video.thumbnailUrl,
-                        videoStreams: [],
-                        audioStreams: [],
-                        relatedVideos: [],
-                        sourceInstance: 'yt-dlp',
-                        requiresSignIn: false
-                      };
-                      const safeTitle = (targetDetails.title || video.id)
-                        .replace(/[^a-zA-Z0-9._-]/g, '_')
-                        .slice(0, 40);
-                      const fileHref = `${ytDlpBaseUrl.replace(/\/+$/, '')}/api/ytdlp/download?videoId=${encodeURIComponent(video.id)}&quality=${opt.key}&audioOnly=${opt.audio ? '1' : '0'}&filename=${encodeURIComponent(`${safeTitle}.${opt.ext}`)}`;
-                      return (
-                        <div key={opt.key} className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDownloadOffline(
-                                targetDetails,
-                                '',
-                                `${opt.label} (yt-dlp)`,
-                                opt.mime,
-                                opt.audio,
-                                -1,
-                                undefined,
-                                true,
-                                opt.key
-                              );
-                              setShowDownloadModal(false);
-                            }}
-                            className="flex-1 flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/22 text-left"
-                          >
-                            <span className="inline-flex items-center gap-2">
-                              {opt.audio ? (
-                                <Headphones className="w-3.5 h-3.5 text-emerald-400" />
-                              ) : (
-                                <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
-                              )}
-                              <span>{opt.label}</span>
-                            </span>
-                            <span className="text-[11px] text-emerald-300/80 font-medium">
-                              Save offline
-                            </span>
-                          </button>
-                          <a
-                            href={fileHref}
-                            title={`Download ${opt.label} file`}
-                            aria-label={`Download ${opt.label} file`}
-                            onClick={() => setShowDownloadModal(false)}
-                            className="w-10 h-10 rounded-xl border border-emerald-500/35 bg-emerald-500/10 flex items-center justify-center hover:bg-emerald-500/20 text-emerald-300 shrink-0"
-                          >
-                            <Download className="w-4 h-4" />
-                          </a>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+          <div className="space-y-4 max-h-80 overflow-y-auto lt-scrollbar pr-1">
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-emerald-500">
+                HD Video &amp; Audio (Direct from Server)
+              </div>
+              <div className="space-y-1.5">
+                {([
+                  { key: '1080', label: '1080p Full HD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
+                  { key: '720', label: '720p HD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
+                  { key: '480', label: '480p SD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
+                  { key: '360', label: '360p Compact MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
+                  { key: 'audio_m4a', label: 'Audio Best M4A', mime: 'audio/mp4', audio: true, ext: 'm4a' },
+                  { key: 'audio_opus', label: 'Audio Opus WebM', mime: 'audio/webm', audio: true, ext: 'webm' }
+                ] as const).map((opt) => {
+                  const targetDetails: StreamDetails = streamDetails || {
+                    videoId: video.id,
+                    title: video.title,
+                    description: video.description || '',
+                    channelName: video.channelName,
+                    channelId: video.channelId,
+                    channelAvatarUrl: video.channelAvatarUrl || '',
+                    subscriberCount: 0,
+                    viewsCount: video.viewsCount,
+                    likesCount: 0,
+                    durationSeconds: video.durationSeconds,
+                    uploadDate: video.publishedText,
+                    thumbnailUrl: video.thumbnailUrl,
+                    videoStreams: [],
+                    audioStreams: [],
+                    relatedVideos: [],
+                    sourceInstance: 'builtin',
+                    requiresSignIn: false
+                  };
+                  const safeTitle = (targetDetails.title || video.id)
+                    .replace(/[^a-zA-Z0-9._-]/g, '_')
+                    .slice(0, 40);
+                  const fileHref = `/api/ytdlp/download?videoId=${encodeURIComponent(video.id)}&quality=${opt.key}&audioOnly=${opt.audio ? '1' : '0'}&filename=${encodeURIComponent(`${safeTitle}.${opt.ext}`)}`;
+                  return (
+                    <div key={opt.key} className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDownloadOffline(
+                            targetDetails,
+                            '',
+                            opt.label,
+                            opt.mime,
+                            opt.audio,
+                            -1,
+                            undefined,
+                            true,
+                            opt.key
+                          );
+                          setShowDownloadModal(false);
+                        }}
+                        className="flex-1 flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-xs font-semibold text-emerald-700 dark:text-emerald-200 hover:bg-emerald-500/22 text-left"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          {opt.audio ? (
+                            <Headphones className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
+                          ) : (
+                            <HardDrive className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
+                          )}
+                          <span>{opt.label}</span>
+                        </span>
+                        <span className="text-[11px] opacity-80 font-medium">
+                          Save offline
+                        </span>
+                      </button>
+                      <a
+                        href={fileHref}
+                        title={`Download ${opt.label} file`}
+                        aria-label={`Download ${opt.label} file`}
+                        onClick={() => setShowDownloadModal(false)}
+                        className="w-10 h-10 rounded-xl border border-emerald-500/35 bg-emerald-500/10 flex items-center justify-center hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 shrink-0"
+                      >
+                        <Download className="w-4 h-4" />
+                      </a>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
 
               {videoDownloadOptions.length > 0 && (
                 <div className="space-y-2">
@@ -2118,7 +2287,6 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
                 </div>
               )}
             </div>
-          )}
         </Modal>
       )}
 
