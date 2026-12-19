@@ -937,6 +937,8 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     : selectedVideoStream
     ? buildStreamProxyUrl(selectedVideoStream.url, selectedVideoStream.clientType)
     : '';
+  const isWaitingForStreamDetails =
+    isLoading && !offlineMediaUrl && streamDetails?.videoId !== video.id;
   const nativeAudioSrc = activeAudioCandidate?.src || '';
 
   const engineBadge = offlineMediaUrl
@@ -1031,7 +1033,12 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       ref={viewportContainerRef}
       className="relative w-full h-full bg-black overflow-hidden flex items-center justify-center select-none"
     >
-      {isAudioOnly ? (
+      {isWaitingForStreamDetails ? (
+        <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-white">
+          <Loader2 className="w-9 h-9 text-[var(--lt-primary)] animate-spin" />
+          <span className="text-sm text-white/70">Preparing player…</span>
+        </div>
+      ) : isAudioOnly ? (
         <div className="relative w-full h-full flex items-center justify-center">
           <img
             src={video.thumbnailUrl}
@@ -1145,7 +1152,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         />
       )}
 
-      {isLoading && (
+      {isLoading && !isWaitingForStreamDetails && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/40">
           <Loader2 className="w-9 h-9 text-[var(--lt-primary)] animate-spin" />
         </div>

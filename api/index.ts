@@ -1701,6 +1701,15 @@ export function createApiApp() {
         ? piped
         : null;
 
+    // Keep muxed candidates when one extractor only returns video-only tracks.
+    const combinedVideoMap = new Map<string, any>();
+    for (const stream of [...(playerStreams?.videoStreams || []), ...(piped?.videoStreams || [])]) {
+      if (stream?.url && !combinedVideoMap.has(stream.url)) {
+        combinedVideoMap.set(stream.url, stream);
+      }
+    }
+    const mergedVideoStreams = Array.from(combinedVideoMap.values());
+
     // Merge audioStreams across BOTH InnerTube and Piped so background play always has maximum candidates
     const combinedAudioMap = new Map<string, any>();
     for (const a of [...(playerStreams?.audioStreams || []), ...(piped?.audioStreams || [])]) {
@@ -1763,7 +1772,7 @@ export function createApiApp() {
         `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
       hlsUrl: bestStreamSource?.hlsUrl || piped?.hlsUrl || null,
       dashUrl: bestStreamSource?.dashUrl || piped?.dashUrl || null,
-      videoStreams: bestStreamSource?.videoStreams?.length ? bestStreamSource.videoStreams : piped?.videoStreams || [],
+      videoStreams: mergedVideoStreams,
       audioStreams: mergedAudioStreams,
       relatedVideos: Array.from(relatedMap.values()),
       sourceInstance: bestStreamSource?.sourceInstance || 'YouTube Live Embed',
