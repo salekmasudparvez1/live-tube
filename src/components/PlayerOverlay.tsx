@@ -17,6 +17,8 @@ import {
   RotateCcw,
   RotateCw,
   Share2,
+  SkipBack,
+  SkipForward,
   SlidersHorizontal,
   ThumbsDown,
   ThumbsUp,
@@ -59,6 +61,7 @@ interface PlayerOverlayProps {
   preferredFormat: PreferredFormat;
   preferredResolution: PreferredResolution;
   autoPlayNext: boolean;
+  backgroundPlayEnabled: boolean;
   subscriptions: SubscriptionEntity[];
   playlists: PlaylistEntity[];
   playlistItemsCountById: Record<number, number>;
@@ -66,6 +69,7 @@ interface PlayerOverlayProps {
   onClose: () => void;
   onToggleAudioOnly: (audio: boolean) => void;
   onPlayVideo: (video: VideoItem, audioOnly?: boolean) => void;
+  onPlayPrevious?: () => void;
   onOpenChannel: (id: string, name: string, avatar: string) => void;
   onToggleSubscribe: (id: string, name: string, avatar: string, isSub: boolean) => void;
   onUpdatePosition: (videoId: string, posMs: number) => void;
@@ -119,6 +123,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   preferredFormat,
   preferredResolution,
   autoPlayNext,
+  backgroundPlayEnabled,
   subscriptions,
   playlists,
   playlistItemsCountById,
@@ -126,6 +131,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   onClose,
   onToggleAudioOnly,
   onPlayVideo,
+  onPlayPrevious,
   onOpenChannel,
   onToggleSubscribe,
   onUpdatePosition,
@@ -206,8 +212,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       setDurationSec(streamDetails.durationSeconds);
     }
 
-    // Audio-only mode prefers native audio proxy; video mode tries YouTube Embed first if no reliable muxed stream,
-    // or native proxy when muxed stream is available (NewPipe/BravePipe priority)
+    // In Audio-Only mode, always prefer direct native proxied audio stream for real PWA screen-off background play
     if (isAudioOnly) {
       if (bestAud) {
         setEngineMode('HTML5_NATIVE');
@@ -467,6 +472,136 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [video, isMinimized, togglePlayPause, seekToSeconds, currentSec, toggleFullscreen, isFullscreen]);
 
+  // PWA Background Play: Full Media Session API for lock-screen notification & Bluetooth controls
+  const playNextTrack = useCallback(() => {
+    const next = streamDetails?.relatedVideos?.find((r) => r.id !== video?.id);
+    if (next) onPlayVideo(next, isAudioOnly);
+  }, [streamDetails?.relatedVideos, video?.id, onPlayVideo, isAudioOnly]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    if (!video) {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = 'none';
+      return;
+    }
+    const artistName = streamDetails?.channelName || video.channelName || 'LiveTube';
+    const thumb = video.thumbnailUrl || `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: streamDetails?.title || video.title,
+        artist: artistName,
+        album: 'LiveTube',
+        artwork: [
+          { src: `https://i.ytimg.com/vi/${video.id}/mqdefault.jpg`, sizes: '320x180', type: 'image/jpeg' },
+          { src: thumb, sizes: '480x360', type: 'image/jpeg' },
+          { src: `https://i.ytimg.com/vi/${video.id}/sddefault.jpg`, sizes: '640x480', type: 'image/jpeg' }
+        ]
+      });
+    } catch {
+      // ignore unsupported artwork options
+    }
+  }, [video, streamDetails?.title, streamDetails?.channelName]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !video) return;
+    navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+  }, [isPlaying, video]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !video) return;
+    if (durationSec > 0 && Number.isFinite(currentSec) && typeof navigator.mediaSession.setPositionState === 'function') {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: durationSec,
+          playbackRate: playbackSpeed,
+          position: Math.max(0, Math.min(currentSec, durationSec))
+        });
+      } catch {
+        // ignore invalid position state
+      }
+    }
+  }, [currentSec, durationSec, playbackSpeed, video]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !video) return;
+    const ms = navigator.mediaSession;
+    const safeSet = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // action unsupported on this browser
+      }
+    };
+
+    safeSet('play', () => {
+      if (engineMode === 'HTML5_NATIVE') {
+        const el = isAudioOnly ? nativeAudioRef.current : nativeVideoRef.current;
+        el?.play().catch(() => {});
+      } else {
+        iframeRef.current?.contentWindow?.postMessage(
+          JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+          '*'
+        );
+      }
+      setIsPlaying(true);
+    });
+    safeSet('pause', () => {
+      if (engineMode === 'HTML5_NATIVE') {
+        const el = isAudioOnly ? nativeAudioRef.current : nativeVideoRef.current;
+        el?.pause();
+      } else {
+        iframeRef.current?.contentWindow?.postMessage(
+          JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }),
+          '*'
+        );
+      }
+      setIsPlaying(false);
+    });
+    safeSet('seekbackward', (details) => seekToSeconds(currentSec - (details.seekOffset ?? 10)));
+    safeSet('seekforward', (details) => seekToSeconds(currentSec + (details.seekOffset ?? 10)));
+    safeSet('seekto', (details) => {
+      if (typeof details.seekTime === 'number') seekToSeconds(details.seekTime);
+    });
+    safeSet('nexttrack', () => playNextTrack());
+    safeSet('previoustrack', () => {
+      if (currentSec > 4 || !onPlayPrevious) {
+        seekToSeconds(0);
+      } else {
+        onPlayPrevious();
+      }
+    });
+    safeSet('stop', () => {
+      onClose();
+    });
+
+    return () => {
+      safeSet('play', null);
+      safeSet('pause', null);
+      safeSet('seekbackward', null);
+      safeSet('seekforward', null);
+      safeSet('seekto', null);
+      safeSet('nexttrack', null);
+      safeSet('previoustrack', null);
+      safeSet('stop', null);
+    };
+  }, [video, engineMode, isAudioOnly, currentSec, seekToSeconds, playNextTrack, onPlayPrevious, onClose]);
+
+  // Keep background audio resilient when app moves to background/screen locks
+  useEffect(() => {
+    if (!video) return;
+    const onVisibility = () => {
+      if (!document.hidden || !backgroundPlayEnabled) return;
+      // On mobile PWAs, switching out of a native <video> element may pause it;
+      // if user enabled background play and we have an audio element ready, keep playback active.
+      if (isAudioOnly && engineMode === 'HTML5_NATIVE' && nativeAudioRef.current && isPlaying) {
+        nativeAudioRef.current.play().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [video, backgroundPlayEnabled, isAudioOnly, engineMode, isPlaying]);
+
   const chapters = useMemo(
     () => extractVideoChapters(streamDetails?.description || video?.description || ''),
     [streamDetails?.description, video?.description]
@@ -533,6 +668,78 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     }
   };
 
+  // ONE persistent audio host kept mounted across Expanded / Popup / Minimized so background audio NEVER stops or restarts!
+  const persistentAudioHost = (
+    <>
+      {isAudioOnly && nativeAudioSrc && engineMode === 'HTML5_NATIVE' && (
+        <audio
+          ref={nativeAudioRef}
+          key={`persist_audio_${video.id}`}
+          src={nativeAudioSrc}
+          autoPlay
+          preload="auto"
+          onLoadedMetadata={handleNativeLoadedMetadata}
+          onTimeUpdate={(e) => reportProgress((e.target as HTMLAudioElement).currentTime)}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => {
+            if (autoPlayNext) playNextTrack();
+          }}
+          onError={handleNativeError}
+          className="hidden"
+        />
+      )}
+      {isAudioOnly && (!nativeAudioSrc || engineMode !== 'HTML5_NATIVE') && (
+        <iframe
+          ref={iframeRef}
+          key={`persist_audio_iframe_${video.id}_${embedHost}`}
+          src={embedSrc}
+          title={video.title}
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+          referrerPolicy="strict-origin-when-cross-origin"
+          className="fixed w-px h-px opacity-0 pointer-events-none bottom-0 right-0"
+        />
+      )}
+      {/* When a video is minimized (not popup) with Background Play enabled, keep a hidden stream alive so audio continues */}
+      {isMinimized && !isPopup && !isAudioOnly && backgroundPlayEnabled && (
+        nativeAudioSrc && engineMode === 'HTML5_NATIVE' ? (
+          <audio
+            ref={nativeAudioRef}
+            key={`persist_min_audio_${video.id}`}
+            src={nativeAudioSrc}
+            autoPlay
+            preload="auto"
+            onLoadedMetadata={() => {
+              const el = nativeAudioRef.current;
+              if (!el) return;
+              if (currentSec > 1) el.currentTime = currentSec;
+              el.playbackRate = playbackSpeed;
+              el.volume = volume;
+              el.muted = isMuted;
+            }}
+            onTimeUpdate={(e) => reportProgress((e.target as HTMLAudioElement).currentTime)}
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onEnded={() => {
+              if (autoPlayNext) playNextTrack();
+            }}
+            className="hidden"
+          />
+        ) : (
+          <iframe
+            ref={iframeRef}
+            key={`persist_min_iframe_${video.id}_${embedHost}`}
+            src={embedSrc}
+            title={video.title}
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            referrerPolicy="strict-origin-when-cross-origin"
+            className="fixed w-px h-px opacity-0 pointer-events-none bottom-0 right-0"
+          />
+        )
+      )}
+    </>
+  );
+
   const renderViewport = () => (
     <div
       ref={viewportContainerRef}
@@ -546,41 +753,55 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover opacity-50 blur-xs scale-105"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/35 flex flex-col items-center justify-center text-white px-4 text-center">
+          <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/50 to-black/35 flex flex-col items-center justify-center text-white px-4 text-center">
             <div className="w-16 h-16 rounded-full bg-white/15 backdrop-blur-sm flex items-center justify-center mb-3">
               <Headphones className="w-8 h-8" />
             </div>
             <div className="text-sm font-semibold">Background Audio Active</div>
             <div className="text-xs text-white/75 mt-1 max-w-sm truncate">{video.title}</div>
+            <div className="mt-4 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => (currentSec > 4 || !onPlayPrevious ? seekToSeconds(0) : onPlayPrevious())}
+                aria-label="Previous"
+                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition-colors"
+              >
+                <SkipBack className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => seekToSeconds(currentSec - 10)}
+                aria-label="Rewind 10 seconds"
+                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition-colors"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={togglePlayPause}
+                aria-label="Play or pause"
+                className="w-14 h-14 rounded-full bg-[var(--lt-primary)] hover:opacity-90 flex items-center justify-center shadow-lg transition-opacity"
+              >
+                {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => seekToSeconds(currentSec + 10)}
+                aria-label="Forward 10 seconds"
+                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition-colors"
+              >
+                <RotateCw className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={playNextTrack}
+                aria-label="Next"
+                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition-colors"
+              >
+                <SkipForward className="w-4 h-4" />
+              </button>
+            </div>
           </div>
-          {nativeAudioSrc && engineMode === 'HTML5_NATIVE' ? (
-            <audio
-              ref={nativeAudioRef}
-              src={nativeAudioSrc}
-              autoPlay
-              onLoadedMetadata={handleNativeLoadedMetadata}
-              onTimeUpdate={(e) => reportProgress((e.target as HTMLAudioElement).currentTime)}
-              onPlay={() => setIsPlaying(true)}
-              onPause={() => setIsPlaying(false)}
-              onEnded={() => {
-                if (autoPlayNext && streamDetails?.relatedVideos?.[0]) {
-                  onPlayVideo(streamDetails.relatedVideos[0], true);
-                }
-              }}
-              onError={handleNativeError}
-              className="hidden"
-            />
-          ) : (
-            <iframe
-              ref={iframeRef}
-              key={`audio_${video.id}_${embedHost}`}
-              src={embedSrc}
-              title={video.title}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              referrerPolicy="strict-origin-when-cross-origin"
-              className="absolute w-px h-px opacity-0 pointer-events-none"
-            />
-          )}
         </div>
       ) : engineMode === 'HTML5_NATIVE' && nativeVideoSrc ? (
         <video
@@ -589,15 +810,14 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           poster={video.thumbnailUrl}
           autoPlay
           playsInline
+          preload="auto"
           onClick={togglePlayPause}
           onLoadedMetadata={handleNativeLoadedMetadata}
           onTimeUpdate={(e) => reportProgress((e.target as HTMLVideoElement).currentTime)}
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
           onEnded={() => {
-            if (autoPlayNext && streamDetails?.relatedVideos?.[0]) {
-              onPlayVideo(streamDetails.relatedVideos[0], false);
-            }
+            if (autoPlayNext) playNextTrack();
           }}
           onError={handleNativeError}
           className="w-full h-full object-contain cursor-pointer"
@@ -626,44 +846,45 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   // FLOATING DRAGGABLE POPUP PLAYER
   if (isMinimized && isPopup) {
     return (
-      <div
-        style={{ right: popupPos.x, bottom: popupPos.y }}
-        className="fixed z-50 w-[300px] sm:w-[340px] rounded-2xl overflow-hidden bg-[var(--lt-surface-high)] border border-[var(--lt-outline)] shadow-2xl"
-      >
-        <div className="w-full aspect-video bg-black relative">
-          {renderViewport()}
-          <div
-            onPointerDown={(e) => {
-              (e.target as HTMLElement).setPointerCapture(e.pointerId);
-              dragRef.current = {
-                startX: e.clientX,
-                startY: e.clientY,
-                origX: popupPos.x,
-                origY: popupPos.y
-              };
-            }}
-            onPointerMove={(e) => {
-              if (!dragRef.current) return;
-              const dx = dragRef.current.startX - e.clientX;
-              const dy = dragRef.current.startY - e.clientY;
-              setPopupPos({
-                x: Math.max(8, Math.min(window.innerWidth - 320, dragRef.current.origX + dx)),
-                y: Math.max(8, Math.min(window.innerHeight - 220, dragRef.current.origY + dy))
-              });
-            }}
-            onPointerUp={() => {
-              dragRef.current = null;
-            }}
-            className="absolute top-0 inset-x-0 h-7 bg-gradient-to-b from-black/60 to-transparent cursor-move"
-            title="Drag to move popup"
-          />
-        </div>
-        <div className="flex items-center gap-2 px-3 py-2">
-          <div className="flex-1 min-w-0">
-            <div className="text-xs font-semibold text-[var(--lt-on-bg)] truncate">{video.title}</div>
-            <div className="text-[11px] text-[var(--lt-on-surface-var)] truncate">{channelName}</div>
+      <>
+        {persistentAudioHost}
+        <div
+          style={{ right: popupPos.x, bottom: popupPos.y }}
+          className="fixed z-50 w-[300px] sm:w-[340px] rounded-2xl overflow-hidden bg-[var(--lt-surface-high)] border border-[var(--lt-outline)] shadow-2xl"
+        >
+          <div className="w-full aspect-video bg-black relative">
+            {renderViewport()}
+            <div
+              onPointerDown={(e) => {
+                (e.target as HTMLElement).setPointerCapture(e.pointerId);
+                dragRef.current = {
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: popupPos.x,
+                  origY: popupPos.y
+                };
+              }}
+              onPointerMove={(e) => {
+                if (!dragRef.current) return;
+                const dx = dragRef.current.startX - e.clientX;
+                const dy = dragRef.current.startY - e.clientY;
+                setPopupPos({
+                  x: Math.max(8, Math.min(window.innerWidth - 320, dragRef.current.origX + dx)),
+                  y: Math.max(8, Math.min(window.innerHeight - 220, dragRef.current.origY + dy))
+                });
+              }}
+              onPointerUp={() => {
+                dragRef.current = null;
+              }}
+              className="absolute top-0 inset-x-0 h-7 bg-gradient-to-b from-black/60 to-transparent cursor-move"
+              title="Drag to move popup"
+            />
           </div>
-          {engineMode === 'HTML5_NATIVE' && (
+          <div className="flex items-center gap-2 px-3 py-2">
+            <div className="flex-1 min-w-0">
+              <div className="text-xs font-semibold text-[var(--lt-on-bg)] truncate">{video.title}</div>
+              <div className="text-[11px] text-[var(--lt-on-surface-var)] truncate">{channelName}</div>
+            </div>
             <button
               type="button"
               onClick={togglePlayPause}
@@ -672,31 +893,31 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
             >
               {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setIsPopup(false);
-              onMinimize(false);
-            }}
-            className="p-1.5 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
-            aria-label="Expand player"
-          >
-            <Maximize className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setIsPopup(false);
-              onClose();
-            }}
-            className="p-1.5 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
-            aria-label="Close player"
-          >
-            <X className="w-4 h-4" />
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsPopup(false);
+                onMinimize(false);
+              }}
+              className="p-1.5 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
+              aria-label="Expand player"
+            >
+              <Maximize className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsPopup(false);
+                onClose();
+              }}
+              className="p-1.5 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
+              aria-label="Close player"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
-      </div>
+      </>
     );
   }
 
@@ -704,46 +925,26 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   if (isMinimized) {
     const frac = durationSec > 0 ? Math.min(100, (currentSec / durationSec) * 100) : 0;
     return (
-      <div className="fixed bottom-16 md:bottom-3 left-0 right-0 md:left-auto md:right-4 md:w-[400px] z-40">
-        <div
-          onClick={() => onMinimize(false)}
-          className="bg-[var(--lt-surface-high)] md:rounded-2xl border-t md:border border-[var(--lt-outline-var)] shadow-2xl overflow-hidden cursor-pointer"
-        >
-          {/* Keep audio alive when minimized */}
-          {isAudioOnly && nativeAudioSrc && engineMode === 'HTML5_NATIVE' && (
-            <audio
-              ref={nativeAudioRef}
-              src={nativeAudioSrc}
-              autoPlay
-              onTimeUpdate={(e) => reportProgress((e.target as HTMLAudioElement).currentTime)}
-              onPlay={() => setIsPlaying(true)}
-              onPause={() => setIsPlaying(false)}
-              className="hidden"
-            />
-          )}
-          <div className="flex items-center gap-3 p-2 pr-1">
-            <img
-              src={video.thumbnailUrl}
-              alt={video.title}
-              referrerPolicy="no-referrer"
-              className="w-16 h-10 rounded-lg object-cover bg-black shrink-0"
-            />
-            <div className="flex-1 min-w-0">
-              <div className="text-xs font-semibold text-[var(--lt-on-bg)] truncate">{video.title}</div>
-              <div className="text-[11px] text-[var(--lt-on-surface-var)] truncate">{channelName}</div>
-            </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setIsPopup(true);
-              }}
-              aria-label="Floating popup player"
-              className="p-2 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
-            >
-              <PictureInPicture2 className="w-4 h-4" />
-            </button>
-            {engineMode === 'HTML5_NATIVE' && (
+      <>
+        {persistentAudioHost}
+        <div className="fixed bottom-16 md:bottom-3 left-0 right-0 md:left-auto md:right-4 md:w-[400px] z-40">
+          <div
+            onClick={() => onMinimize(false)}
+            className="bg-[var(--lt-surface-high)] md:rounded-2xl border-t md:border border-[var(--lt-outline-var)] shadow-2xl overflow-hidden cursor-pointer"
+          >
+            <div className="flex items-center gap-3 p-2 pr-1">
+              <img
+                src={video.thumbnailUrl}
+                alt={video.title}
+                referrerPolicy="no-referrer"
+                className="w-16 h-10 rounded-lg object-cover bg-black shrink-0"
+              />
+              <div className="flex-1 min-w-0">
+                <div className="text-xs font-semibold text-[var(--lt-on-bg)] truncate">{video.title}</div>
+                <div className="text-[11px] text-[var(--lt-on-surface-var)] truncate">
+                  {isAudioOnly ? `Audio · ${channelName}` : channelName}
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={(e) => {
@@ -755,27 +956,49 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               >
                 {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onClose();
-              }}
-              aria-label="Close player"
-              className="p-2 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="h-[2px] w-full bg-[var(--lt-surface-highest)]">
-            <div
-              className="h-full bg-[var(--lt-primary)] transition-all duration-300"
-              style={{ width: `${frac}%` }}
-            />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  playNextTrack();
+                }}
+                aria-label="Next track"
+                className="p-2 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
+              >
+                <SkipForward className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsPopup(true);
+                }}
+                aria-label="Floating popup player"
+                className="p-2 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)] hidden sm:flex"
+              >
+                <PictureInPicture2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+                aria-label="Close player"
+                className="p-2 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="h-[2px] w-full bg-[var(--lt-surface-highest)]">
+              <div
+                className="h-full bg-[var(--lt-primary)] transition-all duration-300"
+                style={{ width: `${frac}%` }}
+              />
+            </div>
           </div>
         </div>
-      </div>
+      </>
     );
   }
 
@@ -785,10 +1008,12 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const audioDownloadOptions = streamDetails?.audioStreams.filter((s) => s.url) || [];
 
   return (
-    <div
-      ref={watchScrollRef}
-      className="fixed inset-0 z-50 bg-[var(--lt-bg)] overflow-y-auto lt-scrollbar scroll-smooth"
-    >
+    <>
+      {persistentAudioHost}
+      <div
+        ref={watchScrollRef}
+        className="fixed inset-0 z-50 bg-[var(--lt-bg)] overflow-y-auto lt-scrollbar scroll-smooth"
+      >
       {/* Slim Top Controls Strip inside Watch View */}
       <div className="sticky top-0 z-30 h-12 px-3 sm:px-6 flex items-center justify-between bg-[var(--lt-bg)]/95 backdrop-blur-md border-b border-[var(--lt-outline-var)]/60">
         <div className="flex items-center gap-2 min-w-0">
@@ -1483,7 +1708,8 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           </div>
         </Modal>
       )}
-    </div>
+      </div>
+    </>
   );
 };
 

@@ -73,6 +73,7 @@ import { PlayerOverlay } from './components/PlayerOverlay';
 import { ChannelAvatar } from './components/VideoCard';
 import { ApkDownloadModal } from './components/ApkDownloadModal';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { YouTubeSearchBar } from './components/YouTubeSearchBar';
 
 const NAV_ITEMS: Array<{ id: RouteTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', shortLabel: 'Home', icon: Home },
@@ -141,7 +142,7 @@ export function App() {
   const [searchIsEditing, setSearchIsEditing] = useState(true);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [headerSearchFocused, setHeaderSearchFocused] = useState(false);
-  const searchBoxRef = useRef<HTMLFormElement>(null);
+  const playHistoryStackRef = useRef<VideoItem[]>([]);
 
   // Channel view state
   const [channelParams, setChannelParams] = useState<ChannelRouteParams | null>(null);
@@ -205,17 +206,6 @@ export function App() {
   useEffect(() => { saveSearchHistory(searchHistory); }, [searchHistory]);
   useEffect(() => { saveSettings(settings); }, [settings]);
   useEffect(() => { saveAccount(account); }, [account]);
-
-  // Close header autocomplete dropdown when clicking outside
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
-        setHeaderSearchFocused(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
 
   // YouTube-style scroll listener: auto-hide header on scroll down (mobile), reveal on scroll up, back-to-top button
   useEffect(() => {
@@ -376,6 +366,10 @@ export function App() {
           ? existingHistory.positionMs
           : 0;
 
+      if (currentVideo && currentVideo.id !== video.id) {
+        playHistoryStackRef.current = [currentVideo, ...playHistoryStackRef.current.filter((v) => v.id !== currentVideo.id)].slice(0, 20);
+      }
+
       setCurrentVideo(video);
       setStreamDetails(null);
       setSponsorSegments([]);
@@ -427,8 +421,13 @@ export function App() {
       }
       setPlayerLoading(false);
     },
-    [settings.apiInstanceUrl, settings.sponsorBlockEnabled, settings.sponsorBlockCategories, watchHistory]
+    [currentVideo, settings.apiInstanceUrl, settings.sponsorBlockEnabled, settings.sponsorBlockCategories, watchHistory]
   );
+
+  const handlePlayPrevious = useCallback(() => {
+    const prev = playHistoryStackRef.current.shift();
+    if (prev) handlePlayVideo(prev, playerAudioOnly);
+  }, [handlePlayVideo, playerAudioOnly]);
 
   // Open channel view
   const handleOpenChannel = useCallback(
@@ -771,12 +770,6 @@ export function App() {
     }
   };
 
-  const headerSuggestions = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return searchHistory.slice(0, 6).map((h) => h.query);
-    return searchSuggestions.slice(0, 7);
-  }, [searchQuery, searchHistory, searchSuggestions]);
-
   const renderSidebarContent = (expanded: boolean) => (
     <div className="flex flex-col h-full py-2 overflow-y-auto lt-scrollbar">
       {/* Primary Navigation */}
@@ -954,74 +947,27 @@ export function App() {
           </button>
         </div>
 
-        {/* Center: YouTube-style Pill Search Bar + Live Dropdown */}
-        <form
-          ref={searchBoxRef}
-          onSubmit={(e) => {
-            e.preventDefault();
-            runSearch(searchQuery);
+        {/* Center: YouTube-style Pill Search Bar + Voice Search + Mobile Overlay */}
+        <YouTubeSearchBar
+          query={searchQuery}
+          suggestions={searchSuggestions}
+          recentSearches={searchHistory}
+          isLoadingSuggestions={searchLoadingSuggestions}
+          showDropdown={activeRoute !== 'search'}
+          onQueryChange={(q) => {
+            setSearchQuery(q);
+            setSearchIsEditing(true);
           }}
-          className="relative flex-1 max-w-[600px] mx-1 sm:mx-4"
-        >
-          <div className="flex items-center h-10 rounded-full bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] focus-within:border-[var(--lt-tertiary)] overflow-hidden transition-colors">
-            <div className="flex-1 flex items-center pl-4 pr-1 min-w-0">
-              {headerSearchFocused && (
-                <Search className="w-4 h-4 text-[var(--lt-on-surface-var)] mr-2.5 shrink-0 hidden sm:block" />
-              )}
-              <input
-                type="text"
-                value={searchQuery}
-                onFocus={() => setHeaderSearchFocused(true)}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setSearchIsEditing(true);
-                  setHeaderSearchFocused(true);
-                }}
-                placeholder="Search YouTube or paste URL / @handle"
-                aria-label="Search YouTube"
-                className="w-full bg-transparent text-sm text-[var(--lt-on-bg)] placeholder:text-[var(--lt-on-surface-var)] focus:outline-none"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setSearchIsEditing(true);
-                  }}
-                  aria-label="Clear search"
-                  className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface-high)] hover:text-[var(--lt-on-bg)] shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-            <button
-              type="submit"
-              aria-label="Search"
-              className="h-full px-4 sm:px-5 bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] border-l border-[var(--lt-outline-var)] text-[var(--lt-on-bg)] flex items-center justify-center shrink-0 transition-colors"
-            >
-              <Search className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Instant Autocomplete Dropdown */}
-          {headerSearchFocused && activeRoute !== 'search' && headerSuggestions.length > 0 && (
-            <div className="absolute left-0 right-0 top-12 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] shadow-2xl py-2 z-50 overflow-hidden">
-              {headerSuggestions.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => runSearch(s)}
-                  className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-sm text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] transition-colors"
-                >
-                  <Search className="w-4 h-4 text-[var(--lt-on-surface-var)] shrink-0" />
-                  <span className="truncate">{s}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </form>
+          onSubmit={(q) => runSearch(q)}
+          onDeleteRecent={(q) =>
+            setSearchHistory((prev) => prev.filter((item) => item.query !== q))
+          }
+          onClearQuery={() => {
+            setSearchQuery('');
+            setSearchIsEditing(true);
+          }}
+          onFocusChange={setHeaderSearchFocused}
+        />
 
         {/* Right: Download APK, Quick URL Paste, Theme Toggle, Profile */}
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
@@ -1358,6 +1304,7 @@ export function App() {
         preferredFormat={settings.preferredFormat}
         preferredResolution={settings.defaultResolution}
         autoPlayNext={settings.autoPlayNext}
+        backgroundPlayEnabled={settings.backgroundPlayEnabled}
         subscriptions={subscriptions}
         playlists={playlists}
         playlistItemsCountById={playlistItemsCountById}
@@ -1370,6 +1317,7 @@ export function App() {
         }}
         onToggleAudioOnly={setPlayerAudioOnly}
         onPlayVideo={handlePlayVideo}
+        onPlayPrevious={handlePlayPrevious}
         onOpenChannel={handleOpenChannel}
         onToggleSubscribe={handleToggleSubscribe}
         onUpdatePosition={handleUpdatePosition}

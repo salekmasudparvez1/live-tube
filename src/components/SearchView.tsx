@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpLeft,
   History,
+  Link2,
   Loader2,
   Search,
   SlidersHorizontal,
@@ -167,6 +168,18 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
       {showSuggestions ? (
         <div className="max-w-2xl mx-auto">
+          {(/^https?:\/\//i.test(trimmed) ||
+            /^(www\.)?(youtube\.com|youtu\.be|m\.youtube\.com)\//i.test(trimmed) ||
+            /^@[A-Za-z0-9._-]{2,}$/.test(trimmed)) && (
+            <button
+              type="button"
+              onClick={() => onSubmitQuery(trimmed)}
+              className="w-full mb-2 flex items-center gap-3 px-3 py-2.5 rounded-xl bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-left text-sm text-[var(--lt-tertiary)] font-medium transition-colors"
+            >
+              <Link2 className="w-4 h-4 shrink-0" />
+              <span className="truncate">Open “{trimmed}” directly in LiveTube</span>
+            </button>
+          )}
           <div className="divide-y divide-[var(--lt-outline-var)]/40">
             {matchingRecents.map((entry) => (
               <div
