@@ -54,6 +54,8 @@ export const VideoCardSkeleton: React.FC = () => (
 
 interface VideoCardProps {
   video: VideoItem;
+  progressPercent?: number;
+  isSubscribedSource?: boolean;
   onPlay: (video: VideoItem) => void;
   onPlayAudio: (video: VideoItem) => void;
   onOpenChannel: (channelId: string, channelName: string, avatarUrl: string) => void;
@@ -63,6 +65,8 @@ interface VideoCardProps {
 
 export const VideoCard: React.FC<VideoCardProps> = ({
   video,
+  progressPercent = 0,
+  isSubscribedSource = false,
   onPlay,
   onPlayAudio,
   onOpenChannel,
@@ -90,16 +94,18 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     ? formatDuration(video.durationSeconds)
     : '';
 
+  const clampedProgress = Math.max(0, Math.min(100, progressPercent || 0));
+
   const metaParts: string[] = [];
   if (video.viewsCount >= 0) metaParts.push(`${formatCompactNumber(video.viewsCount)} views`);
   if (video.publishedText) metaParts.push(video.publishedText);
 
   return (
     <article
-      className="group flex flex-col cursor-pointer select-none"
+      className="group flex flex-col cursor-pointer select-none rounded-2xl p-1 -m-1 transition-colors hover:bg-[var(--lt-surface)]/70"
       onClick={() => onPlay(video)}
     >
-      <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-[var(--lt-surface-high)]">
+      <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-[var(--lt-surface-high)] ring-1 ring-black/5 dark:ring-white/5">
         {!imgFailed ? (
           <img
             src={video.thumbnailUrl}
@@ -107,25 +113,66 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             loading="lazy"
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover transition-transform duration-200 ease-out group-hover:scale-[1.03]"
+            className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.035]"
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#212121] to-[#111111] text-[var(--lt-on-surface-var)] px-4 text-center text-xs">
             {video.title}
           </div>
         )}
+
+        {/* Desktop hover quick-action buttons */}
+        <div className="hidden sm:flex flex-col gap-1.5 absolute top-2 right-2 opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onWatchLater(video);
+            }}
+            title="Save to Watch Later"
+            aria-label="Save to Watch Later"
+            className="w-8 h-8 rounded-lg bg-black/80 hover:bg-black text-white backdrop-blur-sm flex items-center justify-center shadow-md transition-colors"
+          >
+            <Clock className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onPlayAudio(video);
+            }}
+            title="Play Background Audio"
+            aria-label="Play Background Audio"
+            className="w-8 h-8 rounded-lg bg-black/80 hover:bg-[var(--lt-primary)] text-white backdrop-blur-sm flex items-center justify-center shadow-md transition-colors"
+          >
+            <Headphones className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Duration / LIVE badge */}
         {badgeText && (
           <span
-            className={`absolute bottom-2 right-2 px-1.5 py-0.5 rounded text-[11px] font-semibold leading-none font-mono-num text-white ${
-              video.isLive ? 'bg-[#FF0033]/90' : 'bg-black/82'
+            className={`absolute ${clampedProgress > 0 ? 'bottom-2.5' : 'bottom-2'} right-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] text-[11px] font-semibold leading-none font-mono-num text-white shadow-sm ${
+              video.isLive ? 'bg-[#FF0033]' : 'bg-black/82 backdrop-blur-[2px]'
             }`}
           >
-            {video.isLive ? `● ${badgeText}` : badgeText}
+            {video.isLive && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
+            <span>{badgeText}</span>
           </span>
+        )}
+
+        {/* YouTube-style red watch progress bar */}
+        {clampedProgress > 0 && (
+          <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/25">
+            <div
+              className="h-full bg-[#FF0033] transition-[width] duration-200"
+              style={{ width: `${clampedProgress}%` }}
+            />
+          </div>
         )}
       </div>
 
-      <div className="flex items-start gap-3 pt-3 px-0.5">
+      <div className="flex items-start gap-3 pt-3 px-1 pb-1">
         <button
           type="button"
           onClick={(e) => {
@@ -140,7 +187,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           <ChannelAvatar
             avatarUrl={video.channelAvatarUrl}
             channelName={video.channelName}
-            className="w-9 h-9"
+            className="w-9 h-9 ring-1 ring-black/5 dark:ring-white/10"
           />
         </button>
 
@@ -149,18 +196,26 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             {video.title}
           </h3>
           <div className="mt-1 text-[12.5px] leading-[1.35] text-[var(--lt-on-surface-var)]">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (video.channelId) {
-                  onOpenChannel(video.channelId, video.channelName, video.channelAvatarUrl || '');
-                }
-              }}
-              className="hover:text-[var(--lt-on-bg)] transition-colors text-left truncate max-w-full block"
-            >
-              {video.channelName}
-            </button>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (video.channelId) {
+                    onOpenChannel(video.channelId, video.channelName, video.channelAvatarUrl || '');
+                  }
+                }}
+                className="hover:text-[var(--lt-on-bg)] transition-colors text-left truncate max-w-full"
+              >
+                {video.channelName}
+              </button>
+              {isSubscribedSource && (
+                <span
+                  title="Subscribed channel"
+                  className="w-1.5 h-1.5 rounded-full bg-[var(--lt-primary)] shrink-0"
+                />
+              )}
+            </div>
             {metaParts.length > 0 && (
               <div className="tabular-nums truncate">{metaParts.join(' · ')}</div>
             )}
@@ -241,11 +296,12 @@ export const VideoCard: React.FC<VideoCardProps> = ({
 
 export const CompactVideoRowCard: React.FC<{
   video: VideoItem;
+  progressPercent?: number;
   onPlay: (video: VideoItem) => void;
   onPlayAudio: (video: VideoItem) => void;
   onWatchLater: (video: VideoItem) => void;
   onShare: (video: VideoItem) => void;
-}> = ({ video, onPlay, onPlayAudio, onWatchLater, onShare }) => {
+}> = ({ video, progressPercent = 0, onPlay, onPlayAudio, onWatchLater, onShare }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -265,6 +321,7 @@ export const CompactVideoRowCard: React.FC<{
     : video.durationSeconds > 0
     ? formatDuration(video.durationSeconds)
     : '';
+  const clampedProgress = Math.max(0, Math.min(100, progressPercent || 0));
 
   const stats: string[] = [];
   if (video.viewsCount >= 0) stats.push(`${formatCompactNumber(video.viewsCount)} views`);
@@ -273,7 +330,7 @@ export const CompactVideoRowCard: React.FC<{
   return (
     <div
       onClick={() => onPlay(video)}
-      className="group flex items-start gap-2.5 cursor-pointer select-none"
+      className="group flex items-start gap-2.5 cursor-pointer select-none rounded-xl p-1 -m-1 transition-colors hover:bg-[var(--lt-surface)]/70"
     >
       <div className="relative w-[160px] shrink-0 aspect-video rounded-lg overflow-hidden bg-[var(--lt-surface-high)]">
         <img
@@ -285,12 +342,18 @@ export const CompactVideoRowCard: React.FC<{
         />
         {badgeText && (
           <span
-            className={`absolute bottom-1 right-1 px-1 py-0.5 rounded text-[10px] font-semibold font-mono-num text-white leading-none ${
-              video.isLive ? 'bg-[#FF0033]/90' : 'bg-black/82'
+            className={`absolute ${clampedProgress > 0 ? 'bottom-1.5' : 'bottom-1'} right-1 inline-flex items-center gap-1 px-1 py-0.5 rounded text-[10px] font-semibold font-mono-num text-white leading-none ${
+              video.isLive ? 'bg-[#FF0033]' : 'bg-black/82'
             }`}
           >
-            {badgeText}
+            {video.isLive && <span className="w-1 h-1 rounded-full bg-white animate-pulse" />}
+            <span>{badgeText}</span>
           </span>
+        )}
+        {clampedProgress > 0 && (
+          <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-white/25">
+            <div className="h-full bg-[#FF0033]" style={{ width: `${clampedProgress}%` }} />
+          </div>
         )}
       </div>
 

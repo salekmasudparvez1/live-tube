@@ -727,6 +727,16 @@ export function App() {
     return counts;
   }, [playlistItems]);
 
+  const watchProgressByVideoId = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const h of watchHistory) {
+      if (h.durationSeconds > 0 && h.positionMs > 2000) {
+        map[h.videoId] = Math.min(100, Math.round((h.positionMs / (h.durationSeconds * 1000)) * 100));
+      }
+    }
+    return map;
+  }, [watchHistory]);
+
   const currentSnapshot = useCallback(
     (): LibrarySnapshot => ({
       subscriptions,
@@ -1067,6 +1077,10 @@ export function App() {
             <HomeView
               selectedCategory={homeCategory}
               videos={homeVideos}
+              subscriptions={subscriptions}
+              subscribedVideos={subFeedVideos}
+              isLoadingSubscriptions={subLoading}
+              watchProgressByVideoId={watchProgressByVideoId}
               isLoading={homeLoading}
               isLoadingMore={homeLoadingMore}
               hasMore={Boolean(homeContinuation)}
@@ -1076,8 +1090,14 @@ export function App() {
                 setHomeCategory(cat);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              onRefresh={() => loadHomeFeed(homeCategory, true)}
+              onRefresh={() => {
+                loadHomeFeed(homeCategory, true);
+                if (homeCategory === 'ALL' && subscriptions.length > 0) {
+                  refreshSubscriptionsFeed();
+                }
+              }}
               onLoadMore={loadMoreHomeFeed}
+              onOpenSubscriptions={() => navigateTo('subscriptions')}
               onPlayVideo={(v) => handlePlayVideo(v, false)}
               onPlayAudio={(v) => handlePlayVideo(v, true)}
               onOpenChannel={handleOpenChannel}
@@ -1090,6 +1110,7 @@ export function App() {
             <SubscriptionsView
               subscriptions={subscriptions}
               videos={subFeedVideos}
+              watchProgressByVideoId={watchProgressByVideoId}
               selectedChannelId={subFilterChannelId}
               isLoading={subLoading}
               onSelectChannelFilter={setSubFilterChannelId}
@@ -1303,6 +1324,7 @@ export function App() {
         isMinimized={playerMinimized}
         isAudioOnly={playerAudioOnly}
         savedPositionMs={playerSavedPosMs}
+        apiInstanceUrl={settings.apiInstanceUrl}
         preferredFormat={settings.preferredFormat}
         preferredResolution={settings.defaultResolution}
         autoPlayNext={settings.autoPlayNext}

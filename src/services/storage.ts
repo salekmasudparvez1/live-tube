@@ -1,4 +1,5 @@
 import {
+  AudioStreamOption,
   ChannelInfo,
   DEFAULT_PIPED_INSTANCES,
   DirectInputResolution,
@@ -565,6 +566,60 @@ export async function apiFetchStreamDetails(videoId: string, instance: string): 
     throw new Error(err.error || 'Failed to load video details');
   }
   return (await r.json()) as StreamDetails;
+}
+
+/**
+ * Browser-direct Piped audio extraction (runs on user's residential IP to bypass
+ * datacenter/Vercel IP 403 blocks from googlevideo.com during lock-screen audio play).
+ */
+export async function apiFetchDirectAudioStreams(
+  videoId: string,
+  instance: string
+): Promise<AudioStreamOption[]> {
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
+  const candidates = Array.from(new Set([instance, ...DEFAULT_PIPED_INSTANCES])).filter((u) =>
+    u.startsWith('https://')
+  );
+  const collected: AudioStreamOption[] = [];
+  const seen = new Set<string>();
+
+  for (const base of candidates.slice(0, 3)) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4500);
+    try {
+      const r = await fetch(`${base.replace(/\/+$/, '')}/streams/${encodeURIComponent(videoId)}`, {
+        signal: controller.signal
+      });
+      if (!r.ok) continue;
+      const data = await r.json();
+      const raw = Array.isArray(data?.audioStreams) ? data.audioStreams : [];
+      for (const s of raw) {
+        if (!s?.url || typeof s.url !== 'string' || seen.has(s.url)) continue;
+        seen.add(s.url);
+        collected.push({
+          url: s.url,
+          qualityLabel: String(s.quality || `${Math.round((Number(s.bitrate) || 0) / 1000)} kbps`),
+          bitrate: Number(s.bitrate) || 0,
+          mimeType: String(s.mimeType || 'audio/mp4'),
+          codec: String(s.codec || ''),
+          contentLength: Number(s.contentLength) || -1,
+          clientType: 'PIPED_DIRECT'
+        });
+      }
+      if (collected.length > 0) break;
+    } catch {
+      // try next Piped instance
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  return collected.sort((a, b) => {
+    const aMp4 = /mp4/i.test(a.mimeType || '') ? 1 : 0;
+    const bMp4 = /mp4/i.test(b.mimeType || '') ? 1 : 0;
+    if (aMp4 !== bMp4) return bMp4 - aMp4;
+    return (b.bitrate || 0) - (a.bitrate || 0);
+  });
 }
 
 export async function apiFetchChannel(

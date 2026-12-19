@@ -679,19 +679,23 @@ async function fetchInnerTubePlayer(videoId: string) {
       contentCheckOk: true,
       racyCheckOk: true
     };
+    const isWebLike = c.name === 'TVHTML5_SIMPLY_EMBEDDED_PLAYER';
+    const headers: Record<string, string> = {
+      'User-Agent': c.ua,
+      'X-YouTube-Client-Name': c.id,
+      'X-YouTube-Client-Version': c.version,
+      Cookie: YOUTUBE_CONSENT_COOKIE,
+      'Content-Type': 'application/json'
+    };
+    if (isWebLike) {
+      headers.Origin = 'https://www.youtube.com';
+      headers.Referer = 'https://www.youtube.com/';
+    }
     const res = await fetchWithTimeout(
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
       {
         method: 'POST',
-        headers: {
-          'User-Agent': c.ua,
-          'X-YouTube-Client-Name': c.id,
-          'X-YouTube-Client-Version': c.version,
-          Origin: 'https://www.youtube.com',
-          Referer: 'https://www.youtube.com/',
-          Cookie: YOUTUBE_CONSENT_COOKIE,
-          'Content-Type': 'application/json'
-        },
+        headers,
         body: JSON.stringify(payload)
       },
       4200
@@ -784,11 +788,58 @@ async function fetchInnerTubePlayer(videoId: string) {
     throw new Error(`${c.name} empty streams`);
   };
 
-  try {
-    return await Promise.any(clients.map((c) => fetchOne(c)));
-  } catch {
-    return sawLoginRequired ? { videoId, videoStreams: [], audioStreams: [], hlsUrl: null, requiresSignIn: true } : null;
+  // Query all InnerTube clients in parallel and merge audioStreams across winners
+  // so audio/mp4 (universally decodable on iOS Safari + Android Chrome) is never lost in a race!
+  const settled = await Promise.allSettled(clients.map((c) => fetchOne(c)));
+  const successes = settled
+    .filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled' && Boolean(r.value))
+    .map((r) => r.value);
+
+  if (successes.length === 0) {
+    return sawLoginRequired
+      ? { videoId, videoStreams: [], audioStreams: [], hlsUrl: null, requiresSignIn: true }
+      : null;
   }
+
+  // Pick best primary response: prefer muxed video + audio/mp4, then IOS/ANDROID_VR
+  const scoreSource = (src: any) => {
+    const hasMuxed = src.videoStreams.some((s: any) => !s.isVideoOnly);
+    const hasMp4Audio = src.audioStreams.some((s: any) => /mp4/i.test(s.mimeType));
+    const hasAnyAudio = src.audioStreams.length > 0;
+    const isIos = String(src.sourceInstance || '').includes('(IOS)');
+    return (hasMuxed ? 100 : 0) + (hasMp4Audio ? 50 : 0) + (hasAnyAudio ? 20 : 0) + (src.hlsUrl ? 10 : 0) + (isIos ? 5 : 0);
+  };
+  successes.sort((a, b) => scoreSource(b) - scoreSource(a));
+  const best = successes[0];
+
+  // Merge and deduplicate audioStreams across all successful clients
+  const audioSeen = new Set<string>();
+  const mergedAudio: any[] = [];
+  for (const src of successes) {
+    for (const a of src.audioStreams || []) {
+      if (!a?.url || audioSeen.has(a.url)) continue;
+      audioSeen.add(a.url);
+      mergedAudio.push(a);
+    }
+  }
+  mergedAudio.sort((a, b) => {
+    const aMp4 = /mp4/i.test(a.mimeType || '') ? 1 : 0;
+    const bMp4 = /mp4/i.test(b.mimeType || '') ? 1 : 0;
+    if (aMp4 !== bMp4) return bMp4 - aMp4;
+    const aClientBonus = a.clientType === 'IOS' ? 3 : a.clientType === 'ANDROID_VR' ? 2 : a.clientType === 'ANDROID' ? 1 : 0;
+    const bClientBonus = b.clientType === 'IOS' ? 3 : b.clientType === 'ANDROID_VR' ? 2 : b.clientType === 'ANDROID' ? 1 : 0;
+    if (aClientBonus !== bClientBonus) return bClientBonus - aClientBonus;
+    return (b.bitrate || 0) - (a.bitrate || 0);
+  });
+
+  // Also grab hlsUrl fallback if primary lacked it
+  const bestHls = best.hlsUrl || successes.find((s) => s.hlsUrl)?.hlsUrl || null;
+
+  return {
+    ...best,
+    hlsUrl: bestHls,
+    audioStreams: mergedAudio
+  };
 }
 
 function pickLargestSourceUrl(sources: any): string {
@@ -1644,11 +1695,28 @@ export function createApiApp() {
     }
 
     const bestStreamSource =
-      playerStreams && (playerStreams.videoStreams.length > 0 || playerStreams.hlsUrl)
+      playerStreams && (playerStreams.videoStreams.length > 0 || playerStreams.audioStreams.length > 0 || playerStreams.hlsUrl)
         ? playerStreams
-        : piped && (piped.videoStreams.length > 0 || piped.hlsUrl)
+        : piped && (piped.videoStreams.length > 0 || piped.audioStreams.length > 0 || piped.hlsUrl)
         ? piped
         : null;
+
+    // Merge audioStreams across BOTH InnerTube and Piped so background play always has maximum candidates
+    const combinedAudioMap = new Map<string, any>();
+    for (const a of [...(playerStreams?.audioStreams || []), ...(piped?.audioStreams || [])]) {
+      if (a?.url && !combinedAudioMap.has(a.url)) {
+        combinedAudioMap.set(a.url, a);
+      }
+    }
+    const mergedAudioStreams = Array.from(combinedAudioMap.values()).sort((a, b) => {
+      const aMp4 = /mp4/i.test(a.mimeType || '') ? 1 : 0;
+      const bMp4 = /mp4/i.test(b.mimeType || '') ? 1 : 0;
+      if (aMp4 !== bMp4) return bMp4 - aMp4;
+      const aClientBonus = a.clientType === 'IOS' ? 3 : a.clientType === 'ANDROID_VR' ? 2 : a.clientType === 'ANDROID' ? 1 : 0;
+      const bClientBonus = b.clientType === 'IOS' ? 3 : b.clientType === 'ANDROID_VR' ? 2 : b.clientType === 'ANDROID' ? 1 : 0;
+      if (aClientBonus !== bClientBonus) return bClientBonus - aClientBonus;
+      return (b.bitrate || 0) - (a.bitrate || 0);
+    });
 
     const fallbackOEmbed = !nextMeta && !bestStreamSource ? await fetchVideoOEmbed(videoId) : null;
 
@@ -1693,13 +1761,13 @@ export function createApiApp() {
         bestStreamSource?.thumbnailUrl ||
         fallbackOEmbed?.thumbnailUrl ||
         `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-      hlsUrl: bestStreamSource?.hlsUrl || null,
-      dashUrl: bestStreamSource?.dashUrl || null,
-      videoStreams: bestStreamSource?.videoStreams || [],
-      audioStreams: bestStreamSource?.audioStreams || [],
+      hlsUrl: bestStreamSource?.hlsUrl || piped?.hlsUrl || null,
+      dashUrl: bestStreamSource?.dashUrl || piped?.dashUrl || null,
+      videoStreams: bestStreamSource?.videoStreams?.length ? bestStreamSource.videoStreams : piped?.videoStreams || [],
+      audioStreams: mergedAudioStreams,
       relatedVideos: Array.from(relatedMap.values()),
       sourceInstance: bestStreamSource?.sourceInstance || 'YouTube Live Embed',
-      requiresSignIn: !bestStreamSource && Boolean(playerStreams?.requiresSignIn)
+      requiresSignIn: !bestStreamSource && mergedAudioStreams.length === 0 && Boolean(playerStreams?.requiresSignIn)
     });
   });
 
@@ -1933,7 +2001,25 @@ export function createApiApp() {
     });
   });
 
-  app.get('/api/stream-proxy', async (req, res) => {
+  const inferMediaContentType = (targetUrl: string, upstreamType: string | null): string | null => {
+    const clean = (upstreamType || '').split(';')[0].trim().toLowerCase();
+    if (clean && clean !== 'application/octet-stream' && clean !== 'binary/octet-stream') {
+      return upstreamType;
+    }
+    try {
+      const parsed = new URL(targetUrl);
+      const mimeParam = parsed.searchParams.get('mime');
+      if (mimeParam) return decodeURIComponent(mimeParam);
+      const itag = parsed.searchParams.get('itag');
+      if (itag === '139' || itag === '140' || itag === '141') return 'audio/mp4';
+      if (itag === '171' || itag === '249' || itag === '250' || itag === '251') return 'audio/webm';
+    } catch {
+      // ignore malformed URL
+    }
+    return upstreamType;
+  };
+
+  const handleStreamProxy = async (req: express.Request, res: express.Response, isHead: boolean) => {
     const target = String(req.query.url || '');
     const clientType = String(req.query.client || '').toUpperCase();
     if (!isAllowedMediaHost(target)) {
@@ -1947,36 +2033,58 @@ export function createApiApp() {
         'Mozilla/5.0 (Cobalt/23.lts.2.309559-gold) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       WEB: DESKTOP_USER_AGENT
     };
-    try {
-      const headers: Record<string, string> = {
+    const isMobileInnerTube =
+      clientType === 'IOS' || clientType === 'ANDROID' || clientType === 'ANDROID_VR';
+
+    const buildHeaders = (includeWebOrigin: boolean): Record<string, string> => {
+      const h: Record<string, string> = {
         'User-Agent': clientUaMap[clientType] || DESKTOP_USER_AGENT,
         Accept: '*/*',
-        Referer: 'https://www.youtube.com/',
-        Origin: 'https://www.youtube.com'
+        'Accept-Encoding': 'identity'
       };
+      if (includeWebOrigin) {
+        h.Referer = 'https://www.youtube.com/';
+        h.Origin = 'https://www.youtube.com';
+      }
       const range = req.headers.range;
       if (range && typeof range === 'string') {
-        headers.Range = range;
+        h.Range = range;
       }
+      return h;
+    };
 
+    try {
       const controller = new AbortController();
       res.on('close', () => {
         if (!res.writableEnded) controller.abort();
       });
 
-      const upstream = await fetch(target, { headers, signal: controller.signal });
+      const method = isHead ? 'HEAD' : 'GET';
+      const firstSendOrigin = !isMobileInnerTube;
+      let upstream = await fetch(target, {
+        method,
+        headers: buildHeaders(firstSendOrigin),
+        signal: controller.signal
+      });
+
+      // Retry once with flipped Origin/Referer headers if Google CDN 403s
+      if (upstream.status === 403) {
+        upstream = await fetch(target, {
+          method,
+          headers: buildHeaders(!firstSendOrigin),
+          signal: controller.signal
+        });
+      }
+
       if (!upstream.ok && upstream.status !== 206) {
         return res.status(upstream.status || 502).json({ error: `Upstream HTTP ${upstream.status}` });
       }
 
       res.status(upstream.status);
-      const passHeaders = [
-        'content-type',
-        'content-length',
-        'content-range',
-        'accept-ranges',
-        'cache-control'
-      ];
+      const inferredType = inferMediaContentType(target, upstream.headers.get('content-type'));
+      if (inferredType) res.setHeader('Content-Type', inferredType);
+
+      const passHeaders = ['content-length', 'content-range', 'accept-ranges', 'cache-control'];
       for (const h of passHeaders) {
         const val = upstream.headers.get(h);
         if (val) res.setHeader(h, val);
@@ -1984,7 +2092,10 @@ export function createApiApp() {
       if (!upstream.headers.get('accept-ranges')) {
         res.setHeader('Accept-Ranges', 'bytes');
       }
-      if (!upstream.body) {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (clientType) res.setHeader('X-LiveTube-Client', clientType);
+
+      if (isHead || !upstream.body) {
         return res.end();
       }
       Readable.fromWeb(upstream.body as any).pipe(res);
@@ -1994,6 +2105,14 @@ export function createApiApp() {
         res.status(502).json({ error: e?.message || 'Stream proxy error' });
       }
     }
+  };
+
+  app.head('/api/stream-proxy', (req, res) => {
+    void handleStreamProxy(req, res, true);
+  });
+
+  app.get('/api/stream-proxy', (req, res) => {
+    void handleStreamProxy(req, res, false);
   });
 
   app.get('/api/proxy-download', async (req, res) => {

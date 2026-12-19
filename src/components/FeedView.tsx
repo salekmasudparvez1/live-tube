@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Loader2, RefreshCw, Search, Upload } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Loader2, PlaySquare, RefreshCw, Search, Upload } from 'lucide-react';
 import {
   HOME_CATEGORIES,
   HomeCategory,
@@ -11,6 +11,10 @@ import { ChannelAvatar, VideoCard, VideoCardSkeleton } from './VideoCard';
 interface HomeViewProps {
   selectedCategory: HomeCategory;
   videos: VideoItem[];
+  subscriptions?: SubscriptionEntity[];
+  subscribedVideos?: VideoItem[];
+  isLoadingSubscriptions?: boolean;
+  watchProgressByVideoId?: Record<string, number>;
   isLoading: boolean;
   isLoadingMore: boolean;
   hasMore: boolean;
@@ -19,6 +23,7 @@ interface HomeViewProps {
   onSelectCategory: (cat: HomeCategory) => void;
   onRefresh: () => void;
   onLoadMore: () => void;
+  onOpenSubscriptions?: () => void;
   onPlayVideo: (video: VideoItem) => void;
   onPlayAudio: (video: VideoItem) => void;
   onOpenChannel: (id: string, name: string, avatar: string) => void;
@@ -29,6 +34,10 @@ interface HomeViewProps {
 export const HomeView: React.FC<HomeViewProps> = ({
   selectedCategory,
   videos,
+  subscriptions = [],
+  subscribedVideos = [],
+  isLoadingSubscriptions = false,
+  watchProgressByVideoId,
   isLoading,
   isLoadingMore,
   hasMore,
@@ -37,20 +46,41 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onSelectCategory,
   onRefresh,
   onLoadMore,
+  onOpenSubscriptions,
   onPlayVideo,
   onPlayAudio,
   onOpenChannel,
   onWatchLater,
   onShare
 }) => {
+  const showSubscribedFirst = selectedCategory === 'ALL' && subscriptions.length > 0;
+
+  const uniqueSubscribedVideos = useMemo(() => {
+    if (!showSubscribedFirst) return [];
+    const seen = new Set<string>();
+    const out: VideoItem[] = [];
+    for (const v of subscribedVideos) {
+      if (seen.has(v.id)) continue;
+      seen.add(v.id);
+      out.push(v);
+      if (out.length >= 12) break;
+    }
+    return out;
+  }, [showSubscribedFirst, subscribedVideos]);
+
+  const subscribedVideoIds = useMemo(
+    () => new Set(uniqueSubscribedVideos.map((v) => v.id)),
+    [uniqueSubscribedVideos]
+  );
+
   const uniqueVideos = useMemo(() => {
     const seen = new Set<string>();
     return videos.filter((v) => {
-      if (seen.has(v.id)) return false;
+      if (seen.has(v.id) || subscribedVideoIds.has(v.id)) return false;
       seen.add(v.id);
       return true;
     });
-  }, [videos]);
+  }, [videos, subscribedVideoIds]);
 
   // YouTube-style horizontal chip strip scroll arrows
   const chipScrollerRef = useRef<HTMLDivElement>(null);
@@ -195,13 +225,70 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         )}
 
+        {/* Subscribed Channels FIRST on Home ("ALL" tab) */}
+        {showSubscribedFirst && (uniqueSubscribedVideos.length > 0 || isLoadingSubscriptions) && (
+          <section className="mb-8">
+            <div className="flex items-center justify-between gap-3 mb-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[var(--lt-primary)]/12 text-[var(--lt-primary)] flex items-center justify-center shrink-0">
+                  <PlaySquare className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-display font-bold text-[var(--lt-on-bg)] leading-tight truncate">
+                    From your subscriptions
+                  </h2>
+                  <p className="text-[11.5px] text-[var(--lt-on-surface-var)] truncate">
+                    Latest uploads from {subscriptions.length} subscribed {subscriptions.length === 1 ? 'channel' : 'channels'}
+                  </p>
+                </div>
+              </div>
+              {onOpenSubscriptions && (
+                <button
+                  type="button"
+                  onClick={onOpenSubscriptions}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)] whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <span>View all</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {uniqueSubscribedVideos.length === 0 && isLoadingSubscriptions ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-7">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <VideoCardSkeleton key={`sub_skel_${i}`} />
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
+                {uniqueSubscribedVideos.map((video) => (
+                  <VideoCard
+                    key={`home_sub_${video.id}`}
+                    video={video}
+                    progressPercent={watchProgressByVideoId?.[video.id] || 0}
+                    isSubscribedSource
+                    onPlay={onPlayVideo}
+                    onPlayAudio={onPlayAudio}
+                    onOpenChannel={onOpenChannel}
+                    onWatchLater={onWatchLater}
+                    onShare={onShare}
+                  />
+                ))}
+              </div>
+            )}
+
+            <div className="mt-8 border-t border-[var(--lt-outline-var)]/70" />
+          </section>
+        )}
+
         {uniqueVideos.length === 0 && isLoading ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-7">
             {Array.from({ length: 12 }).map((_, i) => (
               <VideoCardSkeleton key={i} />
             ))}
           </div>
-        ) : uniqueVideos.length === 0 && !isLoading ? (
+        ) : uniqueVideos.length === 0 && uniqueSubscribedVideos.length === 0 && !isLoading ? (
           <div className="py-20 text-center max-w-md mx-auto">
             <h2 className="text-lg font-semibold text-[var(--lt-on-bg)]">
               Couldn't load feed right now
@@ -218,13 +305,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <span>Retry Feed</span>
             </button>
           </div>
-        ) : (
+        ) : uniqueVideos.length > 0 ? (
           <>
+            {showSubscribedFirst && uniqueSubscribedVideos.length > 0 && (
+              <h2 className="text-base sm:text-lg font-display font-bold text-[var(--lt-on-bg)] mb-4">
+                Recommended for you
+              </h2>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
               {uniqueVideos.map((video) => (
                 <VideoCard
                   key={`${selectedCategory}_${video.id}`}
                   video={video}
+                  progressPercent={watchProgressByVideoId?.[video.id] || 0}
                   onPlay={onPlayVideo}
                   onPlayAudio={onPlayAudio}
                   onOpenChannel={onOpenChannel}
@@ -260,7 +353,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               )}
             </div>
           </>
-        )}
+        ) : null}
       </div>
     </div>
   );
@@ -269,6 +362,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 interface SubscriptionsViewProps {
   subscriptions: SubscriptionEntity[];
   videos: VideoItem[];
+  watchProgressByVideoId?: Record<string, number>;
   selectedChannelId: string | null;
   isLoading: boolean;
   onSelectChannelFilter: (channelId: string | null) => void;
@@ -285,6 +379,7 @@ interface SubscriptionsViewProps {
 export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
   subscriptions,
   videos,
+  watchProgressByVideoId,
   selectedChannelId,
   isLoading,
   onSelectChannelFilter,
@@ -437,6 +532,8 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
             <VideoCard
               key={`sub_${video.id}`}
               video={video}
+              progressPercent={watchProgressByVideoId?.[video.id] || 0}
+              isSubscribedSource
               onPlay={onPlayVideo}
               onPlayAudio={onPlayAudio}
               onOpenChannel={onOpenChannel}
