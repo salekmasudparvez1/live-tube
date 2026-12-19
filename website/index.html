@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
   <!-- Primary SEO -->
-  <title>LiveTube — Fast, Privacy-Focused YouTube Client for Android (APK v1.0)</title>
-  <meta name="description" content="Download LiveTube v1.0 APK for Android 7+. A fast, lightweight, zero-login YouTube client with live search suggestions, SponsorBlock auto-skip, background audio, floating PiP, offline downloads, and local RSS subscriptions." />
-  <meta name="keywords" content="LiveTube, LiveTube APK, lightweight YouTube client Android, privacy YouTube app, SponsorBlock Android, background play YouTube, offline video downloader Android, RSS YouTube subscriptions, no login YouTube client, Android 7 YouTube app, youtube-lite" />
+  <title>LiveTube v1.1 — Fast, Privacy-Focused YouTube Web &amp; Android Client</title>
+  <meta name="description" content="LiveTube v1.1 — A fast, lightweight, zero-login YouTube client with live search suggestions, resilient Range-proxied playback with automatic embed failover, SponsorBlock auto-skip, background audio, floating popup player, theater mode, downloads, and local RSS subscriptions." />
+  <meta name="keywords" content="LiveTube, LiveTube v1.1, lightweight YouTube client, privacy YouTube app, SponsorBlock, background play YouTube, floating popup player, theater mode, RSS YouTube subscriptions, no login YouTube client, NewPipe inspired player" />
   <meta name="author" content="LiveTube" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
   <meta name="theme-color" content="#0F0F0F" />
@@ -17,14 +17,14 @@
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="LiveTube" />
   <meta property="og:locale" content="en_US" />
-  <meta property="og:title" content="LiveTube — Fast, Private YouTube Client for Android" />
-  <meta property="og:description" content="Stream videos with zero login, live YouTube-style search suggestions, SponsorBlock auto-skip, background audio, popup PiP, offline downloads, and local RSS subscriptions. Works on Android 7.0+." />
+  <meta property="og:title" content="LiveTube v1.1 — Fast, Private YouTube Pro Client" />
+  <meta property="og:description" content="Stream videos with zero login, resilient Range-proxied playback with auto embed failover, YouTube Pro collapsible sidebar, live search autocomplete, SponsorBlock auto-skip, background audio, and floating popup player." />
   <meta property="og:url" content="https://devsmparvez.github.io/youtube-lite/" />
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="LiveTube v1.0 — Lightweight Privacy-Focused YouTube APK" />
-  <meta name="twitter:description" content="Zero-login YouTube client for Android 7+ with live search autocomplete, SponsorBlock, background audio, popup playback, and JSON backups." />
+  <meta name="twitter:title" content="LiveTube v1.1 — Lightweight Privacy-Focused YouTube Client" />
+  <meta name="twitter:description" content="Zero-login YouTube client with resilient video playback, theater mode, SponsorBlock auto-skip, floating popup player, and local RSS subscriptions." />
 
   <!-- Favicon (inline SVG matching app logo) -->
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 44'%3E%3Crect width='64' height='44' rx='12' fill='%23FF0033'/%3E%3Cpath d='M25 13l18 9-18 9V13z' fill='%23FFFFFF'/%3E%3C/svg%3E" />
@@ -41,11 +41,11 @@
       "@type": "SoftwareApplication",
       "name": "LiveTube",
       "alternateName": "youtube-lite",
-      "operatingSystem": "Android 7.0+",
+      "operatingSystem": "Web (Modern Browsers) & Android 7.0+",
       "applicationCategory": "MultimediaApplication",
-      "softwareVersion": "1.0",
+      "softwareVersion": "1.1",
       "fileSize": "27MB",
-      "description": "Fast, privacy-focused YouTube client for Android 7+ with live category feeds, YouTube-style autocomplete search, local RSS subscriptions, SponsorBlock auto-skip, background & popup playback, offline downloads, and JSON backup.",
+      "description": "LiveTube v1.1 — Fast, privacy-focused YouTube client with live category feeds, YouTube Pro collapsible sidebar UI, autocomplete search, local RSS subscriptions, SponsorBlock auto-skip, resilient HTTP Range-proxied player with automatic embed failover, background & floating popup playback, downloads, and JSON backup.",
       "downloadUrl": "https://devsmparvez.github.io/youtube-lite/releases/v1.0/LiveTube-v1.0.apk",
       "url": "https://devsmparvez.github.io/youtube-lite/",
       "offers": {
@@ -54,15 +54,15 @@
         "priceCurrency": "USD"
       },
       "featureList": [
+        "Resilient HTTP Range-proxied HTML5 player with automatic YouTube No-Cookie embed failover",
+        "YouTube Pro obsidian UI with collapsible sidebar, theater mode, and keyboard shortcuts",
         "Direct YouTube InnerTube video search and category feeds",
         "YouTube-style pill search bar with live autocomplete suggestions",
         "Zero-login local RSS channel subscriptions",
-        "SponsorBlock auto-skip with seekbar segment markers",
-        "Background audio playback via Media3 session",
-        "Floating popup player and Android Picture-in-Picture",
-        "Offline video and audio downloads",
-        "JSON backup export and NewPipe / YouTube Takeout CSV import",
-        "Android 7 TLS and IPv4 Wi-Fi compatibility engine"
+        "SponsorBlock auto-skip with seekbar segment markers and Undo",
+        "Background audio-only playback and draggable floating popup player",
+        "Video and audio stream downloads via backend proxy",
+        "JSON backup export and NewPipe / BravePipe / YouTube Takeout CSV import"
       ]
     }
   </script>
@@ -705,7 +705,7 @@
         <a href="#download">Download APK</a>
         <a href="#faq">FAQ</a>
       </nav>
-      <a href="../releases/v1.0/LiveTube-v1.0.apk" download class="btn btn-primary btn-sm">Download v1.0</a>
+      <a href="#download" class="btn btn-primary btn-sm">Get v1.1</a>
     </div>
   </header>
 
@@ -715,24 +715,24 @@
       <div>
         <div class="pill-badge">
           <span class="pill-dot" aria-hidden="true"></span>
-          <span>LiveTube v1.0 Released • Android 7.0+ Supported</span>
+          <span>LiveTube v1.1 Released • Resilient Player &amp; YouTube Pro UI</span>
         </div>
         <h1>Watch YouTube <span class="gradient-text">Fast, Clean &amp; Private</span></h1>
         <p class="hero-sub">
-          LiveTube is a lightweight Android YouTube client built with Kotlin &amp; Jetpack Compose. Enjoy direct InnerTube feeds, YouTube-style live search suggestions, SponsorBlock auto-skip, background audio, floating popup playback, and offline downloads — with zero Google login.
+          LiveTube v1.1 pairs a YouTube Pro obsidian interface with a NewPipe/BravePipe-inspired streaming engine. Enjoy HTTP Range-proxied playback with automatic embed failover, live search suggestions, SponsorBlock auto-skip, theater mode, background audio, and floating popup playback — with zero Google login.
         </p>
         <div class="hero-actions">
           <a href="../releases/v1.0/LiveTube-v1.0.apk" download class="btn btn-primary">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            Download APK (v1.0 • 27 MB)
+            Android APK (v1.0 Archive • 27 MB)
           </a>
-          <a href="#features" class="btn btn-secondary">Explore Features</a>
+          <a href="#features" class="btn btn-secondary">Explore v1.1 Features</a>
         </div>
         <div class="hero-stats" role="list" aria-label="App highlights">
+          <div class="stat" role="listitem"><strong>v1.1 Engine</strong><span>Range proxy + failover</span></div>
           <div class="stat" role="listitem"><strong>Zero Login</strong><span>Local RSS privacy</span></div>
-          <div class="stat" role="listitem"><strong>Android 7+</strong><span>TLS &amp; IPv4 ready</span></div>
           <div class="stat" role="listitem"><strong>SponsorBlock</strong><span>Auto-skip segments</span></div>
-          <div class="stat" role="listitem"><strong>27 MB</strong><span>Fast lightweight APK</span></div>
+          <div class="stat" role="listitem"><strong>YouTube Pro</strong><span>Sidebar &amp; theater</span></div>
         </div>
       </div>
 
@@ -911,30 +911,30 @@
     <section class="container" id="download">
       <div class="download-box">
         <div>
-          <div class="eyebrow">Official Release Folder</div>
-          <h2>Download LiveTube APK v1.0</h2>
+          <div class="eyebrow">Release Information</div>
+          <h2>LiveTube v1.1 — Web &amp; Player Upgrade</h2>
           <p class="section-sub">
-            Grab the latest versioned APK directly from the <code>releases/v1.0/</code> folder. Verify the SHA-256 checksum anytime for peace of mind.
+            v1.1 introduces the resilient HTTP Range-proxied player with automatic YouTube No-Cookie embed failover, theater mode, keyboard shortcuts, and the collapsible YouTube Pro sidebar. The signed Android APK archive remains available in <code>releases/v1.0/</code>.
           </p>
           <div class="meta-table">
-            <div class="meta-item"><small>Version</small><strong>v1.0 (build 1)</strong></div>
-            <div class="meta-item"><small>File Size</small><strong>~27 MB</strong></div>
-            <div class="meta-item"><small>Minimum OS</small><strong>Android 7.0 (API 24)</strong></div>
+            <div class="meta-item"><small>Web Release</small><strong>v1.1.0 (latest)</strong></div>
+            <div class="meta-item"><small>Player Engine</small><strong>Range Proxy + Failover</strong></div>
+            <div class="meta-item"><small>Android Archive</small><strong>v1.0 (~27 MB, API 24+)</strong></div>
             <div class="meta-item"><small>Package ID</small><strong>com.aistudio.novapipe.mrxqzp</strong></div>
           </div>
-          <small style="color:var(--muted);font-weight:600;">SHA-256 Checksum</small>
+          <small style="color:var(--muted);font-weight:600;">Android v1.0 APK SHA-256 Checksum</small>
           <div class="hash-bar">
             <code id="sha256-value">963590c154a0fdfbcf4e6d81f17bd34fc2c4e7b78a3df65115714368b1056fce</code>
             <button type="button" id="copy-hash-btn" class="btn btn-secondary btn-sm">Copy</button>
           </div>
         </div>
         <div class="dl-panel">
-          <span class="version-tag">LATEST • v1.0</span>
-          <h3 style="margin:0 0 0.4rem;font-family:'Space Grotesk',sans-serif;font-size:1.35rem;">LiveTube-v1.0.apk</h3>
-          <p style="margin:0 0 1.35rem;color:var(--muted);font-size:0.88rem;">Includes real Google/YouTube sign-in, fixed playback (Error 152-4 &amp; native ExoPlayer), YouTube-style watch page, and live search suggestions.</p>
-          <a href="../releases/v1.0/LiveTube-v1.0.apk" download class="btn btn-primary" style="width:100%;margin-bottom:0.65rem;">Download APK</a>
+          <span class="version-tag">LATEST • v1.1.0</span>
+          <h3 style="margin:0 0 0.4rem;font-family:'Space Grotesk',sans-serif;font-size:1.35rem;">LiveTube v1.1</h3>
+          <p style="margin:0 0 1.35rem;color:var(--muted);font-size:0.88rem;">Includes Range-proxied native playback, automatic embed failover, SponsorBlock markers + Undo, theater mode, floating popup player, chapters, and YouTube Pro sidebar UI.</p>
+          <a href="../releases/v1.0/LiveTube-v1.0.apk" download class="btn btn-primary" style="width:100%;margin-bottom:0.65rem;">Download Android APK (v1.0)</a>
           <a href="../releases/v1.0/SHA256SUMS.txt" download class="btn btn-secondary btn-sm" style="width:100%;">View SHA256SUMS.txt</a>
-          <p style="margin:1rem 0 0;font-size:0.75rem;color:var(--muted);">Tip: Enable “Install unknown apps” for your browser on Android to install.</p>
+          <p style="margin:1rem 0 0;font-size:0.75rem;color:var(--muted);">Tip: Run the LiveTube v1.1 web app directly from any modern desktop or mobile browser.</p>
         </div>
       </div>
     </section>
@@ -976,7 +976,7 @@
       </div>
       <div class="footer-links">
         <a href="#features">Features</a>
-        <a href="#download">Download v1.0</a>
+        <a href="#download">Release v1.1</a>
         <a href="../releases/README.md">Release Notes</a>
         <a href="https://salekmasudparvez.vercel.app" target="_blank" rel="noopener noreferrer">Portfolio</a>
         <a href="mailto:salekmasudparvez@gmail.com">Email</a>

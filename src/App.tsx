@@ -1,0 +1,1270 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Clock,
+  Download,
+  History,
+  Home,
+  Library,
+  Link2,
+  Loader2,
+  Menu,
+  Moon,
+  PlaySquare,
+  Search,
+  Settings,
+  Sun,
+  UserCircle2,
+  X
+} from 'lucide-react';
+import {
+  ChannelInfo,
+  ChannelRouteParams,
+  DownloadEntity,
+  HomeCategory,
+  PlaylistEntity,
+  PlaylistItemEntity,
+  RouteTab,
+  SearchHistoryEntity,
+  SearchResultItem,
+  SearchSortFilter,
+  SearchTypeFilter,
+  SponsorSegment,
+  StreamDetails,
+  SubscriptionEntity,
+  UserSettings,
+  VideoItem,
+  WatchHistoryEntity,
+  YouTubeAccountProfile
+} from './types/models';
+import {
+  APP_VERSION_LABEL,
+  LibrarySnapshot,
+  apiFetchChannel,
+  apiFetchFeed,
+  apiFetchSponsorSegments,
+  apiFetchStreamDetails,
+  apiFetchSubscriptionFeed,
+  apiFetchSuggestions,
+  apiResolveDirectInput,
+  apiSearch,
+  buildFullBackupJson,
+  buildNewPipeSubscriptionsJson,
+  loadLibrarySnapshot,
+  parseImportBackupOrSubscriptions,
+  saveAccount,
+  saveDownloads,
+  savePlaylistItems,
+  savePlaylists,
+  saveSearchHistory,
+  saveSettings,
+  saveSubscriptions,
+  saveWatchHistory
+} from './services/storage';
+import { HomeView, SubscriptionsView } from './components/FeedView';
+import { SearchView } from './components/SearchView';
+import { ChannelView } from './components/ChannelView';
+import { LibraryView } from './components/LibraryView';
+import { SettingsView } from './components/SettingsView';
+import { AuthView } from './components/AuthView';
+import { PlayerOverlay } from './components/PlayerOverlay';
+import { ChannelAvatar } from './components/VideoCard';
+
+const NAV_ITEMS: Array<{ id: RouteTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'home', label: 'Home', shortLabel: 'Home', icon: Home },
+  { id: 'subscriptions', label: 'Subscriptions', shortLabel: 'Subs', icon: PlaySquare },
+  { id: 'search', label: 'Search', shortLabel: 'Search', icon: Search },
+  { id: 'library', label: 'You', shortLabel: 'You', icon: Library },
+  { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings }
+];
+
+const LiveTubeLogoMark: React.FC<{ className?: string }> = ({ className = 'w-7 h-5' }) => (
+  <svg viewBox="0 0 64 44" className={className} aria-hidden="true">
+    <rect width="64" height="44" rx="12" fill="#FF0033" />
+    <path d="M25 13l18 9-18 9V13z" fill="#FFFFFF" />
+  </svg>
+);
+
+export function App() {
+  // Initial persistent library snapshot
+  const [initial] = useState<LibrarySnapshot>(() => loadLibrarySnapshot());
+
+  // Persistent state
+  const [subscriptions, setSubscriptions] = useState<SubscriptionEntity[]>(initial.subscriptions);
+  const [playlists, setPlaylists] = useState<PlaylistEntity[]>(initial.playlists);
+  const [playlistItems, setPlaylistItems] = useState<PlaylistItemEntity[]>(initial.playlistItems);
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryEntity[]>(initial.watchHistory);
+  const [downloads, setDownloads] = useState<DownloadEntity[]>(initial.downloads);
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryEntity[]>(initial.searchHistory);
+  const [settings, setSettings] = useState<UserSettings>(initial.settings);
+  const [account, setAccount] = useState<YouTubeAccountProfile>(initial.account);
+
+  // Navigation & layout chrome
+  const [activeRoute, setActiveRoute] = useState<RouteTab>('home');
+  const [previousRoute, setPreviousRoute] = useState<RouteTab>('home');
+  const [sidebarExpanded, setSidebarExpanded] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return window.innerWidth >= 1200;
+  });
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+
+  // Home feed state
+  const [homeCategory, setHomeCategory] = useState<HomeCategory>('ALL');
+  const [homeVideos, setHomeVideos] = useState<VideoItem[]>([]);
+  const [homeLoading, setHomeLoading] = useState(false);
+  const [homeError, setHomeError] = useState<string | null>(null);
+  const homeCacheRef = useRef<Partial<Record<HomeCategory, VideoItem[]>>>({});
+
+  // Subscriptions feed state
+  const [subFeedVideos, setSubFeedVideos] = useState<VideoItem[]>([]);
+  const [subFilterChannelId, setSubFilterChannelId] = useState<string | null>(null);
+  const [subLoading, setSubLoading] = useState(false);
+
+  // Search state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
+  const [searchLoadingSuggestions, setSearchLoadingSuggestions] = useState(false);
+  const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
+  const [searchTypeFilter, setSearchTypeFilter] = useState<SearchTypeFilter>('ALL');
+  const [searchSortFilter, setSearchSortFilter] = useState<SearchSortFilter>('RELEVANCE');
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchHasSearched, setSearchHasSearched] = useState(false);
+  const [searchIsEditing, setSearchIsEditing] = useState(true);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [headerSearchFocused, setHeaderSearchFocused] = useState(false);
+  const searchBoxRef = useRef<HTMLFormElement>(null);
+
+  // Channel view state
+  const [channelParams, setChannelParams] = useState<ChannelRouteParams | null>(null);
+  const [channelData, setChannelData] = useState<ChannelInfo | null>(null);
+  const [channelLoading, setChannelLoading] = useState(false);
+  const [channelError, setChannelError] = useState<string | null>(null);
+
+  // Quick URL paste modal
+  const [showUrlModal, setShowUrlModal] = useState(false);
+  const [urlInput, setUrlInput] = useState('');
+  const [urlResolving, setUrlResolving] = useState(false);
+  const [urlError, setUrlError] = useState<string | null>(null);
+
+  // Player state
+  const [currentVideo, setCurrentVideo] = useState<VideoItem | null>(null);
+  const [streamDetails, setStreamDetails] = useState<StreamDetails | null>(null);
+  const [sponsorSegments, setSponsorSegments] = useState<SponsorSegment[]>([]);
+  const [playerLoading, setPlayerLoading] = useState(false);
+  const [playerMinimized, setPlayerMinimized] = useState(false);
+  const [playerAudioOnly, setPlayerAudioOnly] = useState(false);
+  const [playerSavedPosMs, setPlayerSavedPosMs] = useState(0);
+
+  // Toast snackbar
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  // Sync theme mode to <html class="dark">
+  const [isDarkEffective, setIsDarkEffective] = useState(true);
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const dark =
+        settings.themeMode === 'DARK' ||
+        (settings.themeMode === 'SYSTEM' && media.matches);
+      setIsDarkEffective(dark);
+      document.documentElement.classList.toggle('dark', dark);
+    };
+    apply();
+    media.addEventListener('change', apply);
+    return () => media.removeEventListener('change', apply);
+  }, [settings.themeMode]);
+
+  // Persist changes to localStorage
+  useEffect(() => { saveSubscriptions(subscriptions); }, [subscriptions]);
+  useEffect(() => { savePlaylists(playlists); }, [playlists]);
+  useEffect(() => { savePlaylistItems(playlistItems); }, [playlistItems]);
+  useEffect(() => { saveWatchHistory(watchHistory); }, [watchHistory]);
+  useEffect(() => { saveDownloads(downloads); }, [downloads]);
+  useEffect(() => { saveSearchHistory(searchHistory); }, [searchHistory]);
+  useEffect(() => { saveSettings(settings); }, [settings]);
+  useEffect(() => { saveAccount(account); }, [account]);
+
+  // Close header autocomplete dropdown when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setHeaderSearchFocused(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Load home feed per category with in-memory cache
+  const loadHomeFeed = useCallback(
+    async (category: HomeCategory, force = false) => {
+      if (!force && homeCacheRef.current[category]?.length) {
+        setHomeVideos(homeCacheRef.current[category]!);
+        setHomeError(null);
+        return;
+      }
+      setHomeLoading(true);
+      setHomeError(null);
+      try {
+        const list = await apiFetchFeed(category, settings.apiInstanceUrl, force);
+        homeCacheRef.current[category] = list;
+        setHomeVideos(list);
+      } catch (e: any) {
+        setHomeError(e?.message || 'Unable to fetch YouTube feed. Tap Retry.');
+      } finally {
+        setHomeLoading(false);
+      }
+    },
+    [settings.apiInstanceUrl]
+  );
+
+  useEffect(() => {
+    loadHomeFeed(homeCategory, false);
+  }, [homeCategory, loadHomeFeed]);
+
+  // Refresh subscriptions RSS feed whenever subscriptions change
+  const refreshSubscriptionsFeed = useCallback(async () => {
+    if (subscriptions.length === 0) {
+      setSubFeedVideos([]);
+      return;
+    }
+    setSubLoading(true);
+    try {
+      const vids = await apiFetchSubscriptionFeed(subscriptions);
+      setSubFeedVideos(vids);
+    } catch {
+      // keep previous list if transient error
+    } finally {
+      setSubLoading(false);
+    }
+  }, [subscriptions]);
+
+  useEffect(() => {
+    refreshSubscriptionsFeed();
+  }, [refreshSubscriptionsFeed]);
+
+  // Debounced live search autocomplete
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchSuggestions([]);
+      setSearchLoadingSuggestions(false);
+      return;
+    }
+    setSearchLoadingSuggestions(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const list = await apiFetchSuggestions(q);
+        setSearchSuggestions(list);
+      } finally {
+        setSearchLoadingSuggestions(false);
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Navigation helpers
+  const navigateTo = useCallback((route: RouteTab) => {
+    setActiveRoute((prev) => {
+      if (prev !== route && prev !== 'channel' && prev !== 'auth') {
+        setPreviousRoute(prev);
+      }
+      return route;
+    });
+    setMobileDrawerOpen(false);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  // Upsert watch history & open player
+  const handlePlayVideo = useCallback(
+    async (video: VideoItem, audioOnly = false) => {
+      const existingHistory = watchHistory.find((h) => h.videoId === video.id);
+      const resumeMs =
+        existingHistory &&
+        existingHistory.durationSeconds > 0 &&
+        existingHistory.positionMs < (existingHistory.durationSeconds - 5) * 1000
+          ? existingHistory.positionMs
+          : 0;
+
+      setCurrentVideo(video);
+      setStreamDetails(null);
+      setSponsorSegments([]);
+      setPlayerSavedPosMs(resumeMs);
+      setPlayerAudioOnly(audioOnly);
+      setPlayerMinimized(false);
+      setPlayerLoading(true);
+
+      setWatchHistory((prev) => {
+        const nextEntry: WatchHistoryEntity = {
+          videoId: video.id,
+          title: video.title,
+          channelName: video.channelName,
+          channelId: video.channelId,
+          thumbnailUrl: video.thumbnailUrl,
+          durationSeconds: video.durationSeconds,
+          positionMs: resumeMs,
+          watchedAt: Date.now()
+        };
+        return [nextEntry, ...prev.filter((h) => h.videoId !== video.id)].slice(0, 250);
+      });
+
+      const [detailsRes, sponsorRes] = await Promise.allSettled([
+        apiFetchStreamDetails(video.id, settings.apiInstanceUrl),
+        settings.sponsorBlockEnabled
+          ? apiFetchSponsorSegments(video.id, settings.sponsorBlockCategories)
+          : Promise.resolve([])
+      ]);
+
+      if (detailsRes.status === 'fulfilled') {
+        setStreamDetails(detailsRes.value);
+        // Enrich watch history duration/channel if missing
+        setWatchHistory((prev) =>
+          prev.map((h) =>
+            h.videoId === video.id
+              ? {
+                  ...h,
+                  title: detailsRes.value.title || h.title,
+                  channelName: detailsRes.value.channelName || h.channelName,
+                  channelId: detailsRes.value.channelId || h.channelId,
+                  durationSeconds: detailsRes.value.durationSeconds || h.durationSeconds
+                }
+              : h
+          )
+        );
+      }
+      if (sponsorRes.status === 'fulfilled') {
+        setSponsorSegments(sponsorRes.value);
+      }
+      setPlayerLoading(false);
+    },
+    [settings.apiInstanceUrl, settings.sponsorBlockEnabled, settings.sponsorBlockCategories, watchHistory]
+  );
+
+  // Open channel view
+  const handleOpenChannel = useCallback(
+    async (channelId: string, name: string, avatarUrl: string) => {
+      if (!channelId) return;
+      setChannelParams({ channelId, channelName: name, channelAvatarUrl: avatarUrl });
+      setChannelData(null);
+      setChannelError(null);
+      setChannelLoading(true);
+      setPlayerMinimized(true);
+      navigateTo('channel');
+      try {
+        const info = await apiFetchChannel(channelId, name, avatarUrl, settings.apiInstanceUrl);
+        setChannelData(info);
+      } catch (e: any) {
+        setChannelError(e?.message || 'Unable to load channel.');
+      } finally {
+        setChannelLoading(false);
+      }
+    },
+    [navigateTo, settings.apiInstanceUrl]
+  );
+
+  // Toggle subscribe
+  const handleToggleSubscribe = useCallback(
+    (channelId: string, name: string, avatarUrl: string, currentlySubscribed: boolean) => {
+      if (!channelId) return;
+      if (currentlySubscribed) {
+        setSubscriptions((prev) => prev.filter((s) => s.channelId !== channelId));
+        showToast(`Unsubscribed from ${name}`);
+      } else {
+        const next: SubscriptionEntity = {
+          channelId,
+          name: name || 'YouTube Channel',
+          avatarUrl: avatarUrl || '',
+          subscriberCountText: '',
+          subscribedAt: Date.now()
+        };
+        setSubscriptions((prev) => [next, ...prev.filter((s) => s.channelId !== channelId)]);
+        showToast(`Subscribed to ${name} locally`);
+      }
+    },
+    [showToast]
+  );
+
+  // Search runner
+  const runSearch = useCallback(
+    async (rawQuery: string, type = searchTypeFilter, sort = searchSortFilter) => {
+      const q = rawQuery.trim();
+      if (!q) return;
+      setSearchQuery(q);
+      setHeaderSearchFocused(false);
+      setSearchIsEditing(false);
+      setSearchError(null);
+      navigateTo('search');
+
+      // Direct URL or @handle check
+      const looksLikeDirect =
+        /^https?:\/\//i.test(q) ||
+        /^(www\.)?(youtube\.com|youtu\.be|m\.youtube\.com)\//i.test(q) ||
+        /^@[A-Za-z0-9._-]{2,}$/.test(q);
+
+      if (looksLikeDirect) {
+        setSearchLoading(true);
+        try {
+          const resolved = await apiResolveDirectInput(q);
+          if (resolved.type === 'video' && resolved.video) {
+            setSearchLoading(false);
+            handlePlayVideo(resolved.video, false);
+            return;
+          }
+          if (resolved.type === 'channel' && resolved.channel) {
+            setSearchLoading(false);
+            setChannelParams({
+              channelId: resolved.channel.id,
+              channelName: resolved.channel.name,
+              channelAvatarUrl: resolved.channel.avatarUrl
+            });
+            setChannelData(resolved.channel);
+            setChannelLoading(false);
+            setChannelError(null);
+            navigateTo('channel');
+            return;
+          }
+        } catch {
+          // Fall through to standard keyword search
+        }
+      }
+
+      setSearchHistory((prev) =>
+        [{ query: q, searchedAt: Date.now() }, ...prev.filter((h) => h.query.toLowerCase() !== q.toLowerCase())].slice(0, 30)
+      );
+
+      setSearchLoading(true);
+      setSearchHasSearched(true);
+      try {
+        const res = await apiSearch(q, type, sort, settings.apiInstanceUrl);
+        setSearchResults(res);
+      } catch (e: any) {
+        setSearchError(e?.message || 'Search failed. Check your connection and retry.');
+      } finally {
+        setSearchLoading(false);
+      }
+    },
+    [handlePlayVideo, navigateTo, searchSortFilter, searchTypeFilter, settings.apiInstanceUrl]
+  );
+
+  // Quick URL modal resolver
+  const handleResolveUrlSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const val = urlInput.trim();
+    if (!val) return;
+    setUrlResolving(true);
+    setUrlError(null);
+    try {
+      const resolved = await apiResolveDirectInput(val);
+      if (resolved.type === 'video' && resolved.video) {
+        setShowUrlModal(false);
+        setUrlInput('');
+        handlePlayVideo(resolved.video, false);
+      } else if (resolved.type === 'channel' && resolved.channel) {
+        setShowUrlModal(false);
+        setUrlInput('');
+        setChannelParams({
+          channelId: resolved.channel.id,
+          channelName: resolved.channel.name,
+          channelAvatarUrl: resolved.channel.avatarUrl
+        });
+        setChannelData(resolved.channel);
+        setChannelLoading(false);
+        setChannelError(null);
+        navigateTo('channel');
+      } else {
+        setUrlError('Could not recognize a YouTube video or channel from that input.');
+      }
+    } catch (err: any) {
+      setUrlError(err?.message || 'Failed to resolve YouTube URL.');
+    } finally {
+      setUrlResolving(false);
+    }
+  };
+
+  // Playlist / Watch Later helpers
+  const watchLaterPlaylistId = useMemo(
+    () => playlists.find((p) => p.isDefaultWatchLater)?.id ?? playlists[0]?.id ?? 1,
+    [playlists]
+  );
+
+  const handleAddToPlaylist = useCallback(
+    (playlistId: number, video: VideoItem) => {
+      const pl = playlists.find((p) => p.id === playlistId);
+      setPlaylistItems((prev) => {
+        const next: PlaylistItemEntity = {
+          playlistId,
+          videoId: video.id,
+          title: video.title,
+          channelName: video.channelName,
+          channelId: video.channelId,
+          thumbnailUrl: video.thumbnailUrl,
+          durationSeconds: video.durationSeconds,
+          addedAt: Date.now()
+        };
+        return [next, ...prev.filter((x) => !(x.playlistId === playlistId && x.videoId === video.id))];
+      });
+      showToast(`Saved to ${pl?.name || 'Playlist'}`);
+    },
+    [playlists, showToast]
+  );
+
+  const handleCreatePlaylist = useCallback(
+    (name: string): number => {
+      const id = playlists.reduce((max, p) => Math.max(max, p.id), 1) + 1;
+      const newPl: PlaylistEntity = {
+        id,
+        name: name.trim(),
+        isDefaultWatchLater: false,
+        createdAt: Date.now()
+      };
+      setPlaylists((prev) => [...prev, newPl]);
+      showToast(`Created playlist "${newPl.name}"`);
+      return id;
+    },
+    [playlists, showToast]
+  );
+
+  const handleCreatePlaylistAndAdd = useCallback(
+    (name: string, video: VideoItem) => {
+      const id = handleCreatePlaylist(name);
+      handleAddToPlaylist(id, video);
+    },
+    [handleAddToPlaylist, handleCreatePlaylist]
+  );
+
+  const handleWatchLater = useCallback(
+    (video: VideoItem) => handleAddToPlaylist(watchLaterPlaylistId, video),
+    [handleAddToPlaylist, watchLaterPlaylistId]
+  );
+
+  const handleUpdatePosition = useCallback((videoId: string, posMs: number) => {
+    setWatchHistory((prev) =>
+      prev.map((h) => (h.videoId === videoId ? { ...h, positionMs: posMs, watchedAt: Date.now() } : h))
+    );
+  }, []);
+
+  const handleRecordDownload = useCallback(
+    (
+      details: StreamDetails,
+      url: string,
+      formatLabel: string,
+      mimeType: string,
+      isAudioOnly: boolean,
+      contentLength: number
+    ) => {
+      const entry: DownloadEntity = {
+        id: `${details.videoId}_${Date.now()}`,
+        videoId: details.videoId,
+        title: details.title,
+        channelName: details.channelName,
+        thumbnailUrl: details.thumbnailUrl,
+        formatLabel,
+        isAudioOnly,
+        streamUrl: url,
+        mimeType,
+        totalBytes: contentLength,
+        downloadedBytes: contentLength,
+        status: 'COMPLETED',
+        createdAt: Date.now()
+      };
+      setDownloads((prev) => [entry, ...prev]);
+      showToast(`Saved "${formatLabel}" link to Downloads`);
+    },
+    [showToast]
+  );
+
+  const handleShare = useCallback(
+    async (video: VideoItem) => {
+      const url = `https://www.youtube.com/watch?v=${video.id}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast('Copied video link to clipboard');
+      } catch {
+        showToast(url);
+      }
+    },
+    [showToast]
+  );
+
+  const playlistItemsCountById = useMemo(() => {
+    const counts: Record<number, number> = {};
+    for (const item of playlistItems) {
+      counts[item.playlistId] = (counts[item.playlistId] || 0) + 1;
+    }
+    return counts;
+  }, [playlistItems]);
+
+  const currentSnapshot = useCallback(
+    (): LibrarySnapshot => ({
+      subscriptions,
+      playlists,
+      playlistItems,
+      watchHistory,
+      downloads,
+      searchHistory,
+      settings,
+      account
+    }),
+    [subscriptions, playlists, playlistItems, watchHistory, downloads, searchHistory, settings, account]
+  );
+
+  const handleImportRawText = useCallback(
+    (rawText: string): string => {
+      const { snapshot, summary } = parseImportBackupOrSubscriptions(rawText, currentSnapshot());
+      setSubscriptions(snapshot.subscriptions);
+      setPlaylists(snapshot.playlists);
+      setPlaylistItems(snapshot.playlistItems);
+      setWatchHistory(snapshot.watchHistory);
+      setSettings(snapshot.settings);
+      showToast(
+        `Imported ${summary.subscriptionsImported} subs, ${summary.playlistsImported} playlists (${summary.sourceFormat})`
+      );
+      return `Imported from ${summary.sourceFormat}: ${summary.subscriptionsImported} channels, ${summary.playlistsImported} playlists, ${summary.historyImported} history items.`;
+    },
+    [currentSnapshot, showToast]
+  );
+
+  const toggleThemeQuick = () => {
+    const next = isDarkEffective ? 'LIGHT' : 'DARK';
+    setSettings((prev) => ({ ...prev, themeMode: next }));
+  };
+
+  const handleHamburger = () => {
+    if (window.innerWidth < 768) {
+      setMobileDrawerOpen((o) => !o);
+    } else {
+      setSidebarExpanded((e) => !e);
+    }
+  };
+
+  const headerSuggestions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return searchHistory.slice(0, 6).map((h) => h.query);
+    return searchSuggestions.slice(0, 7);
+  }, [searchQuery, searchHistory, searchSuggestions]);
+
+  const renderSidebarContent = (expanded: boolean) => (
+    <div className="flex flex-col h-full py-2 overflow-y-auto no-scrollbar">
+      {/* Primary Navigation */}
+      <nav aria-label="Primary" className={expanded ? 'px-2.5 space-y-0.5' : 'px-1.5 space-y-1'}>
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active =
+            activeRoute === item.id ||
+            (activeRoute === 'channel' && previousRoute === item.id) ||
+            (activeRoute === 'auth' && item.id === 'settings');
+          if (!expanded) {
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTo(item.id)}
+                className={`w-full flex flex-col items-center justify-center gap-1 py-3 px-1 rounded-xl text-[10px] font-medium transition-colors ${
+                  active
+                    ? 'bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)] font-semibold'
+                    : 'text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface)] hover:text-[var(--lt-on-bg)]'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="truncate max-w-full">{item.shortLabel}</span>
+              </button>
+            );
+          }
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => navigateTo(item.id)}
+              className={`w-full flex items-center gap-5 px-3 py-2.5 rounded-xl text-[14px] transition-colors ${
+                active
+                  ? 'bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)] font-semibold'
+                  : 'text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface)] hover:text-[var(--lt-on-bg)] font-medium'
+              }`}
+            >
+              <Icon className={`w-5 h-5 shrink-0 ${active ? 'text-[var(--lt-primary)]' : ''}`} />
+              <span className="truncate">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Expanded YouTube-Pro Sections */}
+      {expanded && (
+        <>
+          <div className="my-3 mx-3 border-t border-[var(--lt-outline-var)]" />
+          <div className="px-5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--lt-on-surface-var)]">
+            Library
+          </div>
+          <div className="px-2.5 space-y-0.5">
+            <button
+              type="button"
+              onClick={() => navigateTo('library')}
+              className="w-full flex items-center gap-5 px-3 py-2 rounded-xl text-[13.5px] font-medium text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface)] hover:text-[var(--lt-on-bg)]"
+            >
+              <Clock className="w-4 h-4 shrink-0" />
+              <span className="truncate flex-1 text-left">Watch Later</span>
+              <span className="text-xs font-mono-num opacity-70">
+                {playlistItemsCountById[watchLaterPlaylistId] || 0}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('library')}
+              className="w-full flex items-center gap-5 px-3 py-2 rounded-xl text-[13.5px] font-medium text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface)] hover:text-[var(--lt-on-bg)]"
+            >
+              <History className="w-4 h-4 shrink-0" />
+              <span className="truncate flex-1 text-left">History</span>
+              <span className="text-xs font-mono-num opacity-70">{watchHistory.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('library')}
+              className="w-full flex items-center gap-5 px-3 py-2 rounded-xl text-[13.5px] font-medium text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface)] hover:text-[var(--lt-on-bg)]"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span className="truncate flex-1 text-left">Downloads</span>
+              <span className="text-xs font-mono-num opacity-70">{downloads.length}</span>
+            </button>
+          </div>
+
+          {subscriptions.length > 0 && (
+            <>
+              <div className="my-3 mx-3 border-t border-[var(--lt-outline-var)]" />
+              <div className="px-5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--lt-on-surface-var)]">
+                Subscriptions
+              </div>
+              <div className="px-2.5 space-y-0.5">
+                {subscriptions.slice(0, 12).map((sub) => (
+                  <button
+                    key={sub.channelId}
+                    type="button"
+                    onClick={() => handleOpenChannel(sub.channelId, sub.name, sub.avatarUrl)}
+                    className="w-full flex items-center gap-3.5 px-3 py-1.5 rounded-xl text-[13.5px] font-medium text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface)] hover:text-[var(--lt-on-bg)]"
+                  >
+                    <ChannelAvatar avatarUrl={sub.avatarUrl} channelName={sub.name} className="w-6 h-6 text-[11px]" />
+                    <span className="truncate">{sub.name}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
+          <div className="mt-auto pt-4 pb-3 px-5 text-[11px] text-[var(--lt-on-surface-var)]/75 leading-relaxed">
+            <div>LiveTube {APP_VERSION_LABEL} · Local RSS</div>
+            <div>Made by Parvez</div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[var(--lt-bg)] text-[var(--lt-on-bg)] flex flex-col">
+      {/* Sticky YouTube Pro Header */}
+      <header className="sticky top-0 z-40 h-14 bg-[var(--lt-bg)]/95 backdrop-blur-md border-b border-[var(--lt-outline-var)]/60 flex items-center justify-between gap-2 px-2.5 sm:px-4">
+        {/* Left: Menu + Brand */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleHamburger}
+            aria-label="Toggle navigation sidebar"
+            className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] transition-colors"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo('home')}
+            className="flex items-center gap-1.5 pr-1 focus:outline-none"
+            aria-label="LiveTube Home"
+          >
+            <LiveTubeLogoMark className="w-7 h-5 shrink-0" />
+            <span className="font-display font-bold text-[19px] tracking-tight text-[var(--lt-on-bg)] hidden sm:inline">
+              LiveTube
+            </span>
+            <span className="text-[10px] font-mono-num font-medium text-[var(--lt-on-surface-var)] self-start mt-0.5 hidden sm:inline">
+              {APP_VERSION_LABEL}
+            </span>
+          </button>
+        </div>
+
+        {/* Center: YouTube-style Pill Search Bar + Live Dropdown */}
+        <form
+          ref={searchBoxRef}
+          onSubmit={(e) => {
+            e.preventDefault();
+            runSearch(searchQuery);
+          }}
+          className="relative flex-1 max-w-[600px] mx-1 sm:mx-4"
+        >
+          <div className="flex items-center h-10 rounded-full bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] focus-within:border-[var(--lt-tertiary)] overflow-hidden transition-colors">
+            <div className="flex-1 flex items-center pl-4 pr-1 min-w-0">
+              {headerSearchFocused && (
+                <Search className="w-4 h-4 text-[var(--lt-on-surface-var)] mr-2.5 shrink-0 hidden sm:block" />
+              )}
+              <input
+                type="text"
+                value={searchQuery}
+                onFocus={() => setHeaderSearchFocused(true)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setSearchIsEditing(true);
+                  setHeaderSearchFocused(true);
+                }}
+                placeholder="Search YouTube or paste URL / @handle"
+                aria-label="Search YouTube"
+                className="w-full bg-transparent text-sm text-[var(--lt-on-bg)] placeholder:text-[var(--lt-on-surface-var)] focus:outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSearchIsEditing(true);
+                  }}
+                  aria-label="Clear search"
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface-high)] hover:text-[var(--lt-on-bg)] shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <button
+              type="submit"
+              aria-label="Search"
+              className="h-full px-4 sm:px-5 bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] border-l border-[var(--lt-outline-var)] text-[var(--lt-on-bg)] flex items-center justify-center shrink-0 transition-colors"
+            >
+              <Search className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Instant Autocomplete Dropdown */}
+          {headerSearchFocused && activeRoute !== 'search' && headerSuggestions.length > 0 && (
+            <div className="absolute left-0 right-0 top-12 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] shadow-2xl py-2 z-50 overflow-hidden">
+              {headerSuggestions.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => runSearch(s)}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-sm text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] transition-colors"
+                >
+                  <Search className="w-4 h-4 text-[var(--lt-on-surface-var)] shrink-0" />
+                  <span className="truncate">{s}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </form>
+
+        {/* Right: Quick URL Paste, Theme Toggle, Profile */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setUrlError(null);
+              setShowUrlModal(true);
+            }}
+            title="Open YouTube link or @handle"
+            aria-label="Open YouTube link or @handle"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] transition-colors"
+          >
+            <Link2 className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={toggleThemeQuick}
+            title={isDarkEffective ? 'Switch to light theme' : 'Switch to dark theme'}
+            aria-label={isDarkEffective ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] transition-colors"
+          >
+            {isDarkEffective ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo('auth')}
+            title={account.isSignedIn ? account.displayName : 'Local Profile'}
+            aria-label="Local Profile"
+            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-high)] transition-colors"
+          >
+            {account.isSignedIn ? (
+              <span className="w-7 h-7 rounded-full bg-[var(--lt-primary)] text-white text-xs font-bold flex items-center justify-center">
+                {(account.displayName || 'L').charAt(0).toUpperCase()}
+              </span>
+            ) : (
+              <UserCircle2 className="w-5 h-5 text-[var(--lt-on-surface-var)]" />
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Body Shell: Desktop Sidebar + Main Content */}
+      <div className="flex flex-1 min-h-0">
+        {/* Desktop Collapsible Left Sidebar */}
+        <aside
+          className={`hidden md:block sticky top-14 h-[calc(100vh-3.5rem)] shrink-0 bg-[var(--lt-bg)] border-r border-[var(--lt-outline-var)]/40 transition-[width] duration-200 ${
+            sidebarExpanded ? 'w-60' : 'w-[72px]'
+          }`}
+        >
+          {renderSidebarContent(sidebarExpanded)}
+        </aside>
+
+        {/* Mobile Slide-Over Drawer */}
+        {mobileDrawerOpen && (
+          <div className="fixed inset-0 z-50 md:hidden flex">
+            <div
+              className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+              onClick={() => setMobileDrawerOpen(false)}
+            />
+            <aside className="relative z-10 w-64 max-w-[82vw] h-full bg-[var(--lt-bg)] border-r border-[var(--lt-outline-var)] shadow-2xl flex flex-col">
+              <div className="h-14 px-3 flex items-center justify-between border-b border-[var(--lt-outline-var)]">
+                <div className="flex items-center gap-2">
+                  <LiveTubeLogoMark className="w-7 h-5" />
+                  <span className="font-display font-bold text-lg">LiveTube</span>
+                  <span className="text-[10px] font-mono-num text-[var(--lt-on-surface-var)]">
+                    {APP_VERSION_LABEL}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileDrawerOpen(false)}
+                  aria-label="Close menu"
+                  className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-high)]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0">{renderSidebarContent(true)}</div>
+            </aside>
+          </div>
+        )}
+
+        {/* Active View Area */}
+        <main className="flex-1 min-w-0">
+          {activeRoute === 'home' && (
+            <HomeView
+              selectedCategory={homeCategory}
+              videos={homeVideos}
+              isLoading={homeLoading}
+              errorMessage={homeError}
+              onSelectCategory={setHomeCategory}
+              onRefresh={() => loadHomeFeed(homeCategory, true)}
+              onPlayVideo={(v) => handlePlayVideo(v, false)}
+              onPlayAudio={(v) => handlePlayVideo(v, true)}
+              onOpenChannel={handleOpenChannel}
+              onWatchLater={handleWatchLater}
+              onShare={handleShare}
+            />
+          )}
+
+          {activeRoute === 'subscriptions' && (
+            <SubscriptionsView
+              subscriptions={subscriptions}
+              videos={subFeedVideos}
+              selectedChannelId={subFilterChannelId}
+              isLoading={subLoading}
+              onSelectChannelFilter={setSubFilterChannelId}
+              onRefresh={refreshSubscriptionsFeed}
+              onOpenSearch={() => navigateTo('search')}
+              onOpenSettingsBackup={() => navigateTo('settings')}
+              onPlayVideo={(v) => handlePlayVideo(v, false)}
+              onPlayAudio={(v) => handlePlayVideo(v, true)}
+              onOpenChannel={handleOpenChannel}
+              onWatchLater={handleWatchLater}
+              onShare={handleShare}
+            />
+          )}
+
+          {activeRoute === 'search' && (
+            <SearchView
+              query={searchQuery}
+              suggestions={searchSuggestions}
+              recentSearches={searchHistory}
+              results={searchResults}
+              typeFilter={searchTypeFilter}
+              sortFilter={searchSortFilter}
+              isSearching={searchLoading}
+              isLoadingSuggestions={searchLoadingSuggestions}
+              hasSearched={searchHasSearched}
+              isEditingQuery={searchIsEditing}
+              errorMessage={searchError}
+              subscriptions={subscriptions}
+              onQueryChange={(q) => {
+                setSearchQuery(q);
+                setSearchIsEditing(true);
+              }}
+              onSubmitQuery={(q) => runSearch(q)}
+              onTypeFilterChange={(t) => {
+                setSearchTypeFilter(t);
+                if (searchQuery.trim() && searchHasSearched) runSearch(searchQuery, t, searchSortFilter);
+              }}
+              onSortFilterChange={(s) => {
+                setSearchSortFilter(s);
+                if (searchQuery.trim() && searchHasSearched) runSearch(searchQuery, searchTypeFilter, s);
+              }}
+              onDeleteRecent={(q) =>
+                setSearchHistory((prev) => prev.filter((item) => item.query !== q))
+              }
+              onClearRecent={() => setSearchHistory([])}
+              onPlayVideo={(v) => handlePlayVideo(v, false)}
+              onPlayAudio={(v) => handlePlayVideo(v, true)}
+              onOpenChannel={handleOpenChannel}
+              onToggleSubscribeChannel={handleToggleSubscribe}
+              onWatchLater={handleWatchLater}
+              onShare={handleShare}
+            />
+          )}
+
+          {activeRoute === 'channel' && (
+            <ChannelView
+              channel={channelData}
+              isLoading={channelLoading}
+              errorMessage={channelError}
+              isSubscribed={
+                !!channelParams && subscriptions.some((s) => s.channelId === channelParams.channelId)
+              }
+              onBack={() => navigateTo(previousRoute)}
+              onToggleSubscribe={() => {
+                if (!channelParams) return;
+                const isSub = subscriptions.some((s) => s.channelId === channelParams.channelId);
+                handleToggleSubscribe(
+                  channelParams.channelId,
+                  channelData?.name || channelParams.channelName,
+                  channelData?.avatarUrl || channelParams.channelAvatarUrl,
+                  isSub
+                );
+              }}
+              onRetry={() => {
+                if (channelParams) {
+                  handleOpenChannel(
+                    channelParams.channelId,
+                    channelParams.channelName,
+                    channelParams.channelAvatarUrl
+                  );
+                }
+              }}
+              onPlayVideo={(v) => handlePlayVideo(v, false)}
+              onPlayAudio={(v) => handlePlayVideo(v, true)}
+              onWatchLater={handleWatchLater}
+              onShare={handleShare}
+            />
+          )}
+
+          {activeRoute === 'library' && (
+            <LibraryView
+              subscriptions={subscriptions}
+              playlists={playlists}
+              playlistItems={playlistItems}
+              watchHistory={watchHistory}
+              downloads={downloads}
+              onCreatePlaylist={handleCreatePlaylist}
+              onDeletePlaylist={(id) => {
+                setPlaylists((prev) => prev.filter((p) => p.id !== id || p.isDefaultWatchLater));
+                setPlaylistItems((prev) => prev.filter((i) => i.playlistId !== id));
+                showToast('Playlist deleted');
+              }}
+              onRemovePlaylistItem={(playlistId, videoId) => {
+                setPlaylistItems((prev) =>
+                  prev.filter((i) => !(i.playlistId === playlistId && i.videoId === videoId))
+                );
+              }}
+              onUnsubscribe={(channelId) => {
+                setSubscriptions((prev) => prev.filter((s) => s.channelId !== channelId));
+                showToast('Unsubscribed');
+              }}
+              onRemoveHistoryItem={(videoId) =>
+                setWatchHistory((prev) => prev.filter((h) => h.videoId !== videoId))
+              }
+              onClearHistory={() => {
+                setWatchHistory([]);
+                showToast('Watch history cleared');
+              }}
+              onDeleteDownload={(id) =>
+                setDownloads((prev) => prev.filter((d) => d.id !== id))
+              }
+              onPlayVideo={(v) => handlePlayVideo(v, false)}
+              onPlayAudio={(v) => handlePlayVideo(v, true)}
+              onOpenChannel={handleOpenChannel}
+            />
+          )}
+
+          {activeRoute === 'settings' && (
+            <SettingsView
+              settings={settings}
+              authProfile={account}
+              onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+              onToggleSponsorCategory={(key) =>
+                setSettings((prev) => {
+                  const has = prev.sponsorBlockCategories.includes(key);
+                  return {
+                    ...prev,
+                    sponsorBlockCategories: has
+                      ? prev.sponsorBlockCategories.filter((c) => c !== key)
+                      : [...prev.sponsorBlockCategories, key]
+                  };
+                })
+              }
+              onOpenAuth={() => navigateTo('auth')}
+              onSignOut={() => {
+                setAccount({
+                  isSignedIn: false,
+                  displayName: '',
+                  emailOrHandle: '',
+                  avatarUrl: '',
+                  lastVerifiedAtMs: 0
+                });
+                showToast('Signed out of local profile');
+              }}
+              onExportFullJson={() => buildFullBackupJson(currentSnapshot())}
+              onExportNewPipeJson={() => buildNewPipeSubscriptionsJson(subscriptions)}
+              onImportRawText={handleImportRawText}
+            />
+          )}
+
+          {activeRoute === 'auth' && (
+            <AuthView
+              profile={account}
+              onSaveProfile={(profile) => {
+                setAccount(profile);
+                showToast(`Saved profile "${profile.displayName}"`);
+              }}
+              onBack={() => navigateTo(previousRoute)}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-[var(--lt-bg)]/95 backdrop-blur-md border-t border-[var(--lt-outline-var)] flex items-center justify-around px-1"
+      >
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active =
+            activeRoute === item.id ||
+            (activeRoute === 'channel' && previousRoute === item.id);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => navigateTo(item.id)}
+              className={`flex flex-col items-center justify-center gap-0.5 flex-1 h-full text-[10px] font-medium transition-colors ${
+                active ? 'text-[var(--lt-on-bg)] font-semibold' : 'text-[var(--lt-on-surface-var)]'
+              }`}
+            >
+              <Icon className={`w-5 h-5 ${active ? 'text-[var(--lt-primary)]' : ''}`} />
+              <span>{item.shortLabel}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Player Overlay (Full Watch Page / Theater / Floating Popup / Mini-Player) */}
+      <PlayerOverlay
+        video={currentVideo}
+        streamDetails={streamDetails}
+        sponsorSegments={sponsorSegments}
+        isLoading={playerLoading}
+        isMinimized={playerMinimized}
+        isAudioOnly={playerAudioOnly}
+        savedPositionMs={playerSavedPosMs}
+        preferredFormat={settings.preferredFormat}
+        preferredResolution={settings.defaultResolution}
+        autoPlayNext={settings.autoPlayNext}
+        subscriptions={subscriptions}
+        playlists={playlists}
+        playlistItemsCountById={playlistItemsCountById}
+        onMinimize={setPlayerMinimized}
+        onClose={() => {
+          setCurrentVideo(null);
+          setStreamDetails(null);
+          setSponsorSegments([]);
+          setPlayerMinimized(false);
+        }}
+        onToggleAudioOnly={setPlayerAudioOnly}
+        onPlayVideo={handlePlayVideo}
+        onOpenChannel={handleOpenChannel}
+        onToggleSubscribe={handleToggleSubscribe}
+        onUpdatePosition={handleUpdatePosition}
+        onAddToPlaylist={handleAddToPlaylist}
+        onCreatePlaylistAndAdd={handleCreatePlaylistAndAdd}
+        onRecordDownload={handleRecordDownload}
+        onShare={handleShare}
+      />
+
+      {/* Quick Open YouTube Link / @Handle Modal */}
+      {showUrlModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowUrlModal(false)}
+        >
+          <form
+            onSubmit={handleResolveUrlSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-display font-bold text-[var(--lt-on-bg)]">
+                Open YouTube Link
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowUrlModal(false)}
+                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-high)]"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--lt-on-surface-var)]">
+              Paste a video URL, Shorts link, channel URL, or <span className="font-mono-num">@handle</span> to open it directly without leaving LiveTube.
+            </p>
+            <input
+              type="text"
+              autoFocus
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="https://youtu.be/... or @channel"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--lt-bg)] border border-[var(--lt-outline)] text-sm text-[var(--lt-on-bg)] focus:outline-none focus:ring-2 focus:ring-[var(--lt-tertiary)]"
+            />
+            {urlError && (
+              <p className="text-xs text-[var(--lt-error)]">{urlError}</p>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowUrlModal(false)}
+                className="px-4 py-2 rounded-full text-sm font-medium text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface-high)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={urlResolving || !urlInput.trim()}
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-[var(--lt-primary)] text-white text-sm font-semibold disabled:opacity-40 hover:opacity-90"
+              >
+                {urlResolving && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>Open</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Toast Notification Snackbar */}
+      {toast && (
+        <div className="fixed bottom-18 md:bottom-6 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-xl bg-[var(--lt-surface-highest)] border border-[var(--lt-outline)] text-[var(--lt-on-bg)] text-sm font-medium shadow-2xl max-w-[90vw] truncate">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

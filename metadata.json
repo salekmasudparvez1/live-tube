@@ -1,6 +1,6 @@
 {
   "name": "LiveTube",
-  "description": "Fast, privacy-focused YouTube client for Android 7+ with live category feeds, local RSS subscriptions, SponsorBlock, background & popup playback, offline downloads, and JSON backup.",
+  "description": "LiveTube v1.1 — Fast, privacy-focused YouTube web client with live category feeds, YouTube-style autocomplete search, local RSS subscriptions, SponsorBlock auto-skip, resilient Range-proxied player with automatic embed failover, floating popup & background audio, downloads, and JSON backup.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
