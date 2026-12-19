@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +37,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -62,8 +65,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -110,6 +115,10 @@ fun LibraryScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val portfolioUrl = stringResource(R.string.dev_portfolio_url)
+    val portfolioDisplay = stringResource(R.string.dev_portfolio_display)
+    val madeBy = stringResource(R.string.dev_credit_short)
 
     val saveToDeviceLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
@@ -192,66 +201,96 @@ fun LibraryScreen(
                 }
             }
 
-            when (activeTab) {
-                0 -> SubscriptionsTab(
-                    subscriptions = subscriptions,
-                    onOpenChannel = onOpenChannel,
-                    onUnsubscribe = onUnsubscribe
-                )
-                1 -> {
-                    if (selectedPlaylistId == null) {
-                        PlaylistsListTab(
-                            playlists = playlistsWithCounts,
-                            onSelectPlaylist = onSelectPlaylist,
-                            onDeletePlaylist = onDeletePlaylist
-                        )
-                    } else {
-                        PlaylistDetailTab(
-                            playlistId = selectedPlaylistId,
-                            items = selectedPlaylistItems,
-                            onPlay = { item ->
-                                onPlayVideo(
-                                    VideoItem(
-                                        id = item.videoId,
-                                        title = item.title,
-                                        channelName = item.channelName,
-                                        channelId = item.channelId,
-                                        thumbnailUrl = item.thumbnailUrl,
-                                        durationSeconds = item.durationSeconds
-                                    )
-                                )
-                            },
-                            onRemove = { videoId -> onRemovePlaylistItem(selectedPlaylistId, videoId) }
-                        )
-                    }
-                }
-                2 -> WatchHistoryTab(
-                    history = watchHistory,
-                    onPlay = { h ->
-                        onPlayVideo(
-                            VideoItem(
-                                id = h.videoId,
-                                title = h.title,
-                                channelName = h.channelName,
-                                channelId = h.channelId,
-                                thumbnailUrl = h.thumbnailUrl,
-                                durationSeconds = h.durationSeconds
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (activeTab) {
+                    0 -> SubscriptionsTab(
+                        subscriptions = subscriptions,
+                        onOpenChannel = onOpenChannel,
+                        onUnsubscribe = onUnsubscribe
+                    )
+                    1 -> {
+                        if (selectedPlaylistId == null) {
+                            PlaylistsListTab(
+                                playlists = playlistsWithCounts,
+                                onSelectPlaylist = onSelectPlaylist,
+                                onDeletePlaylist = onDeletePlaylist
                             )
-                        )
-                    },
-                    onRemove = onRemoveHistoryItem
-                )
-                3 -> DownloadsTab(
-                    downloads = downloads,
-                    onPlay = onPlayDownload,
-                    onCancel = onCancelDownload,
-                    onDelete = onDeleteDownload,
-                    onSaveToDevice = { dl ->
-                        pendingExportDownload = dl
-                        val ext = if (dl.isAudioOnly) "m4a" else "mp4"
-                        val safe = dl.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(36)
-                        saveToDeviceLauncher.launch("${safe}.$ext")
+                        } else {
+                            PlaylistDetailTab(
+                                playlistId = selectedPlaylistId,
+                                items = selectedPlaylistItems,
+                                onPlay = { item ->
+                                    onPlayVideo(
+                                        VideoItem(
+                                            id = item.videoId,
+                                            title = item.title,
+                                            channelName = item.channelName,
+                                            channelId = item.channelId,
+                                            thumbnailUrl = item.thumbnailUrl,
+                                            durationSeconds = item.durationSeconds
+                                        )
+                                    )
+                                },
+                                onRemove = { videoId -> onRemovePlaylistItem(selectedPlaylistId, videoId) }
+                            )
+                        }
                     }
+                    2 -> WatchHistoryTab(
+                        history = watchHistory,
+                        onPlay = { h ->
+                            onPlayVideo(
+                                VideoItem(
+                                    id = h.videoId,
+                                    title = h.title,
+                                    channelName = h.channelName,
+                                    channelId = h.channelId,
+                                    thumbnailUrl = h.thumbnailUrl,
+                                    durationSeconds = h.durationSeconds
+                                )
+                            )
+                        },
+                        onRemove = onRemoveHistoryItem
+                    )
+                    3 -> DownloadsTab(
+                        downloads = downloads,
+                        onPlay = onPlayDownload,
+                        onCancel = onCancelDownload,
+                        onDelete = onDeleteDownload,
+                        onSaveToDevice = { dl ->
+                            pendingExportDownload = dl
+                            val ext = if (dl.isAudioOnly) "m4a" else "mp4"
+                            val safe = dl.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(36)
+                            saveToDeviceLauncher.launch("${safe}.$ext")
+                        }
+                    )
+                }
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        if (portfolioUrl.startsWith("https://")) {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(portfolioUrl)))
+                            }
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("library_dev_signature_footer"),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$madeBy  •  ",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = portfolioDisplay,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }

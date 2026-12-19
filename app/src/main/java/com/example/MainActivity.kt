@@ -74,6 +74,7 @@ import androidx.navigation.toRoute
 import com.example.data.model.VideoItem
 import com.example.data.remote.DirectInputResolution
 import com.example.ui.components.PlayerOverlay
+import com.example.ui.navigation.AuthRoute
 import com.example.ui.navigation.ChannelRoute
 import com.example.ui.navigation.FeedRoute
 import com.example.ui.navigation.LibraryRoute
@@ -86,6 +87,7 @@ import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SubscriptionsScreen
+import com.example.ui.screens.YouTubeAuthScreen
 import com.example.ui.theme.NovaPipeTheme
 import com.example.ui.viewmodel.ChannelViewModel
 import com.example.ui.viewmodel.FeedViewModel
@@ -197,6 +199,9 @@ private fun NovaPipeAppShell(
     val subscriptions by libraryVm.subscriptions.collectAsStateWithLifecycle()
     val playlistsWithCounts by libraryVm.playlistsWithCounts.collectAsStateWithLifecycle()
     val settings by settingsVm.settings.collectAsStateWithLifecycle()
+    val authProfile by container.authManager.profile.collectAsStateWithLifecycle()
+    var authRefreshKey by remember { mutableStateOf(0) }
+    var returnToPlayerAfterAuth by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -254,6 +259,7 @@ private fun NovaPipeAppShell(
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
+    val isOnAuthScreen = currentDestination?.hasRoute(AuthRoute::class) == true
     val useRail = windowWidthSizeClass != WindowWidthSizeClass.Compact
 
     fun navigateTop(route: Any) {
@@ -289,7 +295,7 @@ private fun NovaPipeAppShell(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!useRail && !isInPipMode) {
+                if (!useRail && !isInPipMode && !isOnAuthScreen) {
                     Column(modifier = Modifier.navigationBarsPadding()) {
                         HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         NavigationBar(
@@ -338,7 +344,7 @@ private fun NovaPipeAppShell(
                     .statusBarsPadding()
                     .padding(innerPadding)
             ) {
-                if (useRail && !isInPipMode) {
+                if (useRail && !isInPipMode && !isOnAuthScreen) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.background,
                         modifier = Modifier.navigationBarsPadding()
@@ -396,6 +402,15 @@ private fun NovaPipeAppShell(
                                 onShareVideo = onShareVideo,
                                 onResolveQuickUrl = { input, onV, onC, onE ->
                                     feedVm.resolveQuickUrl(input, onV, onC, onE)
+                                },
+                                authProfile = authProfile,
+                                onOpenAccount = {
+                                    if (authProfile.isSignedIn) {
+                                        navigateTop(SettingsRoute)
+                                    } else {
+                                        returnToPlayerAfterAuth = false
+                                        navController.navigate(AuthRoute)
+                                    }
                                 }
                             )
                         }
@@ -496,7 +511,53 @@ private fun NovaPipeAppShell(
                             SettingsScreen(
                                 settings = settings,
                                 uiState = settingsUi,
-                                viewModel = settingsVm
+                                viewModel = settingsVm,
+                                authProfile = authProfile,
+                                onOpenSignIn = {
+                                    returnToPlayerAfterAuth = false
+                                    navController.navigate(AuthRoute)
+                                },
+                                onRefreshAccount = {
+                                    scope.launch {
+                                        container.authManager.syncSessionFromCookies(container.networkModule)
+                                            .onSuccess { p ->
+                                                authRefreshKey++
+                                                snackbarHostState.showSnackbar("Session verified for ${p.displayName}")
+                                            }
+                                            .onFailure { err ->
+                                                snackbarHostState.showSnackbar(err.message ?: "Session expired. Please sign in again.")
+                                            }
+                                    }
+                                },
+                                onSignOut = {
+                                    scope.launch {
+                                        container.authManager.signOut()
+                                        authRefreshKey++
+                                        snackbarHostState.showSnackbar("Signed out of YouTube")
+                                    }
+                                }
+                            )
+                        }
+
+                        composable<AuthRoute> {
+                            YouTubeAuthScreen(
+                                authManager = container.authManager,
+                                networkModule = container.networkModule,
+                                onSignedIn = { displayName ->
+                                    authRefreshKey++
+                                    navController.popBackStack()
+                                    if (returnToPlayerAfterAuth) {
+                                        returnToPlayerAfterAuth = false
+                                        container.playerController.retryCurrentVideoAfterAuth()
+                                    }
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Signed in as $displayName")
+                                    }
+                                },
+                                onCancel = {
+                                    returnToPlayerAfterAuth = false
+                                    navController.popBackStack()
+                                }
                             )
                         }
 
@@ -531,86 +592,95 @@ private fun NovaPipeAppShell(
         }
 
         // Player Overlay (Expanded Sheet, Docked Mini-Player, Floating Popup, or System PiP)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (playerState.isMinimized && !useRail) {
-                        Modifier
-                            .navigationBarsPadding()
-                            .padding(bottom = 82.dp)
-                    } else if (playerState.isMinimized && useRail) {
-                        Modifier
-                            .navigationBarsPadding()
-                            .padding(start = 84.dp, bottom = 12.dp)
-                    } else {
-                        Modifier
-                    }
-                )
-        ) {
-            PlayerOverlay(
-                playerState = playerState,
-                mediaController = mediaController,
-                playerController = container.playerController,
-                subscriptions = subscriptions,
-                playlists = playlistsWithCounts,
-                isInSystemPip = isInPipMode,
-                onRequestSystemPip = onRequestSystemPip,
-                onToggleSubscribe = { id, name, avatar, currentlySub ->
-                    scope.launch {
-                        container.libraryRepository.toggleSubscription(
-                            channelId = id,
-                            name = name,
-                            avatarUrl = avatar,
-                            currentlySubscribed = currentlySub
-                        )
-                    }
-                },
-                onOpenChannel = openChannel,
-                onStartVideoDownload = { details, stream ->
-                    ensureNotificationPermissionIfNeeded()
-                    container.downloadManager.startDownload(
-                        videoId = details.videoId,
-                        title = details.title,
-                        channelName = details.channelName,
-                        thumbnailUrl = details.thumbnailUrl,
-                        streamUrl = stream.url,
-                        formatLabel = "${stream.qualityLabel} ${if (stream.mimeType.contains("mp4", true)) "MP4" else "WebM"}",
-                        mimeType = stream.mimeType,
-                        isAudioOnly = false
-                    )
-                    scope.launch { snackbarHostState.showSnackbar("Download started — check Library > Downloads") }
-                },
-                onStartAudioDownload = { details, audio ->
-                    ensureNotificationPermissionIfNeeded()
-                    container.downloadManager.startDownload(
-                        videoId = details.videoId,
-                        title = details.title,
-                        channelName = details.channelName,
-                        thumbnailUrl = details.thumbnailUrl,
-                        streamUrl = audio.url,
-                        formatLabel = "Audio ${audio.qualityLabel}",
-                        mimeType = audio.mimeType,
-                        isAudioOnly = true
-                    )
-                    scope.launch { snackbarHostState.showSnackbar("Audio download started — check Library > Downloads") }
-                },
-                onAddToPlaylist = { playlistId, video ->
-                    libraryVm.addToPlaylist(playlistId, video)
-                    scope.launch { snackbarHostState.showSnackbar("Added to playlist") }
-                },
-                onCreatePlaylistAndAdd = { name, video ->
-                    scope.launch {
-                        val id = container.libraryRepository.createPlaylist(name)
-                        if (id > 0L) {
-                            libraryVm.addToPlaylist(id, video)
-                            snackbarHostState.showSnackbar("Saved to '$name'")
+        if (!isOnAuthScreen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (playerState.isMinimized && !useRail) {
+                            Modifier
+                                .navigationBarsPadding()
+                                .padding(bottom = 82.dp)
+                        } else if (playerState.isMinimized && useRail) {
+                            Modifier
+                                .navigationBarsPadding()
+                                .padding(start = 84.dp, bottom = 12.dp)
+                        } else {
+                            Modifier
                         }
-                    }
-                },
-                onShareVideo = onShareVideo,
-                modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
-            )
+                    )
+            ) {
+                PlayerOverlay(
+                    playerState = playerState,
+                    mediaController = mediaController,
+                    playerController = container.playerController,
+                    subscriptions = subscriptions,
+                    playlists = playlistsWithCounts,
+                    isInSystemPip = isInPipMode,
+                    onRequestSystemPip = onRequestSystemPip,
+                    onToggleSubscribe = { id, name, avatar, currentlySub ->
+                        scope.launch {
+                            container.libraryRepository.toggleSubscription(
+                                channelId = id,
+                                name = name,
+                                avatarUrl = avatar,
+                                currentlySubscribed = currentlySub
+                            )
+                        }
+                    },
+                    onOpenChannel = openChannel,
+                    onStartVideoDownload = { details, stream ->
+                        ensureNotificationPermissionIfNeeded()
+                        container.downloadManager.startDownload(
+                            videoId = details.videoId,
+                            title = details.title,
+                            channelName = details.channelName,
+                            thumbnailUrl = details.thumbnailUrl,
+                            streamUrl = stream.url,
+                            formatLabel = "${stream.qualityLabel} ${if (stream.mimeType.contains("mp4", true)) "MP4" else "WebM"}",
+                            mimeType = stream.mimeType,
+                            isAudioOnly = false
+                        )
+                        scope.launch { snackbarHostState.showSnackbar("Download started — check Library > Downloads") }
+                    },
+                    onStartAudioDownload = { details, audio ->
+                        ensureNotificationPermissionIfNeeded()
+                        container.downloadManager.startDownload(
+                            videoId = details.videoId,
+                            title = details.title,
+                            channelName = details.channelName,
+                            thumbnailUrl = details.thumbnailUrl,
+                            streamUrl = audio.url,
+                            formatLabel = "Audio ${audio.qualityLabel}",
+                            mimeType = audio.mimeType,
+                            isAudioOnly = true
+                        )
+                        scope.launch { snackbarHostState.showSnackbar("Audio download started — check Library > Downloads") }
+                    },
+                    onAddToPlaylist = { playlistId, video ->
+                        libraryVm.addToPlaylist(playlistId, video)
+                        scope.launch { snackbarHostState.showSnackbar("Added to playlist") }
+                    },
+                    onCreatePlaylistAndAdd = { name, video ->
+                        scope.launch {
+                            val id = container.libraryRepository.createPlaylist(name)
+                            if (id > 0L) {
+                                libraryVm.addToPlaylist(id, video)
+                                snackbarHostState.showSnackbar("Saved to '$name'")
+                            }
+                        }
+                    },
+                    onShareVideo = onShareVideo,
+                    authProfile = authProfile,
+                    authRefreshKey = authRefreshKey,
+                    onRequestSignIn = {
+                        returnToPlayerAfterAuth = true
+                        container.playerController.setMinimized(true)
+                        navController.navigate(AuthRoute)
+                    },
+                    modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+                )
+            }
         }
     }
 }

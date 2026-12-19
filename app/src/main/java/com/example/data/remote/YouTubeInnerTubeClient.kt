@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import com.example.data.auth.YouTubeAuthManager
 import com.example.data.model.AudioStreamOption
 import com.example.data.model.ChannelInfo
 import com.example.data.model.SearchResultItem
@@ -26,22 +27,34 @@ import java.net.URLEncoder
  * Direct client for YouTube's public InnerTube JSON API and autocomplete endpoint.
  * Much faster, lighter, and more reliable than public Piped proxies or regex HTML scraping.
  */
-class YouTubeInnerTubeClient(private val networkModule: NetworkModule) {
+class YouTubeInnerTubeClient(
+    private val networkModule: NetworkModule,
+    private val authManager: YouTubeAuthManager? = null
+) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val webHeaders = mapOf(
-        "User-Agent" to NetworkModule.DESKTOP_USER_AGENT,
-        "Origin" to "https://www.youtube.com",
-        "Referer" to "https://www.youtube.com/",
-        "Cookie" to NetworkModule.YOUTUBE_CONSENT_COOKIE,
-        "X-YouTube-Client-Name" to "1",
-        "X-YouTube-Client-Version" to WEB_CLIENT_VERSION
-    )
+    private fun webHeaders(): Map<String, String> = buildMap {
+        put("User-Agent", NetworkModule.DESKTOP_USER_AGENT)
+        put("Origin", "https://www.youtube.com")
+        put("Referer", "https://www.youtube.com/")
+        put("X-YouTube-Client-Name", "1")
+        put("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+        val auth = authManager?.buildYouTubeAuthHeaders("https://www.youtube.com")
+        if (!auth.isNullOrEmpty()) {
+            putAll(auth)
+        } else {
+            put("Cookie", NetworkModule.YOUTUBE_CONSENT_COOKIE)
+        }
+    }
 
     companion object {
-        private const val WEB_CLIENT_VERSION = "2.20250115.01.00"
-        private const val IOS_CLIENT_VERSION = "19.45.4"
-        private const val ANDROID_CLIENT_VERSION = "19.45.43"
+        private const val WEB_CLIENT_VERSION = "2.20250401.01.00"
+        private const val IOS_CLIENT_VERSION = "20.10.4"
+        private const val ANDROID_CLIENT_VERSION = "20.10.38"
+        private const val ANDROID_VR_VERSION = "1.60.19"
+        private const val TV_EMBED_VERSION = "2.0"
+        const val ANDROID_VR_USER_AGENT =
+            "com.google.android.apps.youtube.vr.oculus/$ANDROID_VR_VERSION (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
     }
 
     private fun webContext(): JsonObject = buildJsonObject {
@@ -128,7 +141,7 @@ class YouTubeInnerTubeClient(private val networkModule: NetworkModule) {
         val raw = networkModule.postJson(
             url = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
             jsonBody = body,
-            headers = webHeaders
+            headers = webHeaders()
         )
         val root = json.parseToJsonElement(raw).jsonObject
         val results = mutableListOf<SearchResultItem>()
@@ -240,7 +253,7 @@ class YouTubeInnerTubeClient(private val networkModule: NetworkModule) {
         val raw = networkModule.postJson(
             url = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false",
             jsonBody = body,
-            headers = webHeaders
+            headers = webHeaders()
         )
         val root = json.parseToJsonElement(raw).jsonObject
 
@@ -286,6 +299,36 @@ class YouTubeInnerTubeClient(private val networkModule: NetworkModule) {
                 if (viewText != null) viewsCount = parseCompactCount(viewText)
                 if (uploadDate.isBlank()) uploadDate = extractText(primary["dateText"]).orEmpty()
                 if (uploadDate.isBlank()) uploadDate = extractText(primary["relativeDateText"]).orEmpty()
+                if (likesCount < 0L) {
+                    val buttons = primary["videoActions"]?.jsonObject
+                        ?.get("menuRenderer")?.jsonObject
+                        ?.get("topLevelButtons")?.jsonArray
+                    buttons?.forEach { btn ->
+                        val bObj = btn as? JsonObject ?: return@forEach
+                        val vmText = bObj["segmentedLikeDislikeButtonViewModel"]?.jsonObject
+                            ?.get("likeButtonViewModel")?.jsonObject
+                            ?.get("likeButtonViewModel")?.jsonObject
+                            ?.get("toggleButtonViewModel")?.jsonObject
+                            ?.get("toggleButtonViewModel")?.jsonObject
+                            ?.get("defaultButtonViewModel")?.jsonObject
+                            ?.get("buttonViewModel")?.jsonObject
+                            ?.get("title")?.strOrNull()
+                        if (!vmText.isNullOrBlank()) {
+                            val parsed = parseCompactCount(vmText)
+                            if (parsed >= 0L) likesCount = parsed
+                        }
+                        if (likesCount < 0L) {
+                            val legacy = bObj["segmentedLikeDislikeButtonRenderer"]?.jsonObject
+                                ?.get("likeButton")?.jsonObject
+                                ?.get("toggleButtonRenderer")?.jsonObject
+                            val legacyText = extractText(legacy?.get("defaultText"))
+                            if (!legacyText.isNullOrBlank()) {
+                                val parsed = parseCompactCount(legacyText)
+                                if (parsed >= 0L) likesCount = parsed
+                            }
+                        }
+                    }
+                }
             }
             obj["videoSecondaryInfoRenderer"]?.jsonObject?.let { secondary ->
                 val owner = secondary["owner"]?.jsonObject?.get("videoOwnerRenderer")?.jsonObject
@@ -334,26 +377,75 @@ class YouTubeInnerTubeClient(private val networkModule: NetworkModule) {
     }
 
     /**
-     * Queries InnerTube /player using lightweight mobile/web client context.
-     * Returns metadata + any directly playable (non-ciphered) MP4/WebM/HLS stream URLs.
+     * Queries InnerTube /player across modern mobile/VR/TV-embed client contexts.
+     * Prioritizes ANDROID_VR and TVHTML5_SIMPLY_EMBEDDED_PLAYER which commonly return
+     * directly playable (non-ciphered) MP4/WebM/HLS stream URLs.
      */
     suspend fun fetchPlayerStreams(videoId: String): StreamDetails? {
-        val clients = listOf(
-            Triple("IOS", IOS_CLIENT_VERSION, "com.google.ios.youtube/$IOS_CLIENT_VERSION (iPhone16,2; U; CPU iOS 18_1 like Mac OS X;)"),
-            Triple("ANDROID", ANDROID_CLIENT_VERSION, "com.google.android.youtube/$ANDROID_CLIENT_VERSION (Linux; U; Android 14) gzip")
+        data class ClientSpec(
+            val name: String,
+            val version: String,
+            val id: String,
+            val ua: String
         )
 
-        for ((clientName, version, ua) in clients) {
+        val clients = listOf(
+            ClientSpec(
+                name = "ANDROID_VR",
+                version = ANDROID_VR_VERSION,
+                id = "28",
+                ua = ANDROID_VR_USER_AGENT
+            ),
+            ClientSpec(
+                name = "ANDROID",
+                version = ANDROID_CLIENT_VERSION,
+                id = "3",
+                ua = "com.google.android.youtube/$ANDROID_CLIENT_VERSION (Linux; U; Android 15) gzip"
+            ),
+            ClientSpec(
+                name = "IOS",
+                version = IOS_CLIENT_VERSION,
+                id = "5",
+                ua = "com.google.ios.youtube/$IOS_CLIENT_VERSION (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            ),
+            ClientSpec(
+                name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                version = TV_EMBED_VERSION,
+                id = "85",
+                ua = "Mozilla/5.0 (Cobalt/23.lts.2.309559-gold) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            )
+        )
+
+        var sawLoginRequired = false
+        for (client in clients) {
             val result = runCatching {
                 val payload = buildJsonObject {
                     putJsonObject("context") {
                         putJsonObject("client") {
-                            put("clientName", clientName)
-                            put("clientVersion", version)
+                            put("clientName", client.name)
+                            put("clientVersion", client.version)
                             put("hl", "en")
                             put("gl", "US")
-                            if (clientName == "ANDROID") put("androidSdkVersion", 34)
-                            if (clientName == "IOS") put("deviceModel", "iPhone16,2")
+                            when (client.name) {
+                                "ANDROID" -> put("androidSdkVersion", 35)
+                                "ANDROID_VR" -> {
+                                    put("deviceMake", "Oculus")
+                                    put("deviceModel", "Quest 3")
+                                    put("osName", "Android")
+                                    put("osVersion", "12L")
+                                }
+                                "IOS" -> {
+                                    put("deviceMake", "Apple")
+                                    put("deviceModel", "iPhone16,2")
+                                    put("osName", "iPhone")
+                                    put("osVersion", "18.3.2.22D82")
+                                }
+                            }
+                        }
+                        if (client.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER") {
+                            putJsonObject("thirdParty") {
+                                put("embedUrl", "https://www.youtube.com")
+                            }
                         }
                     }
                     put("videoId", videoId)
@@ -361,21 +453,49 @@ class YouTubeInnerTubeClient(private val networkModule: NetworkModule) {
                     put("racyCheckOk", true)
                 }.toString()
 
+                val headers = buildMap {
+                    put("User-Agent", client.ua)
+                    put("X-YouTube-Client-Name", client.id)
+                    put("X-YouTube-Client-Version", client.version)
+                    put("Origin", "https://www.youtube.com")
+                    put("Referer", "https://www.youtube.com/")
+                    val auth = authManager?.buildYouTubeAuthHeaders("https://www.youtube.com")
+                    if (!auth.isNullOrEmpty()) {
+                        putAll(auth)
+                    } else {
+                        put("Cookie", NetworkModule.YOUTUBE_CONSENT_COOKIE)
+                    }
+                }
+
                 val raw = networkModule.postJson(
                     url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                     jsonBody = payload,
-                    headers = mapOf(
-                        "User-Agent" to ua,
-                        "X-YouTube-Client-Name" to if (clientName == "IOS") "5" else "3",
-                        "X-YouTube-Client-Version" to version
-                    )
+                    headers = headers
                 )
-                parsePlayerResponse(videoId, json.parseToJsonElement(raw).jsonObject, "YouTube $clientName")
+                val root = json.parseToJsonElement(raw).jsonObject
+                val status = root["playabilityStatus"]?.jsonObject?.get("status")?.strOrNull()
+                if (status == "LOGIN_REQUIRED") {
+                    sawLoginRequired = true
+                }
+                parsePlayerResponse(videoId, root, "YouTube ${client.name}")
             }.getOrNull()
 
             if (result != null && (result.videoStreams.isNotEmpty() || !result.hlsUrl.isNullOrBlank())) {
                 return result
             }
+        }
+        if (sawLoginRequired) {
+            return StreamDetails(
+                videoId = videoId,
+                title = "",
+                description = "",
+                channelName = "",
+                channelId = "",
+                channelAvatarUrl = "",
+                thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                sourceInstance = "YouTube",
+                requiresSignIn = true
+            )
         }
         return null
     }
@@ -482,7 +602,7 @@ class YouTubeInnerTubeClient(private val networkModule: NetworkModule) {
         val raw = networkModule.postJson(
             url = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
             jsonBody = payload,
-            headers = webHeaders
+            headers = webHeaders()
         )
         val root = json.parseToJsonElement(raw).jsonObject
         val meta = root["metadata"]?.jsonObject?.get("channelMetadataRenderer")?.jsonObject

@@ -17,4 +17,11 @@
     <string name="cd_download">Download video or audio</string>
     <string name="cd_share">Share video link</string>
     <string name="cd_subscribe">Subscribe to channel</string>
+    <string name="dev_credit_short">Made by Parvez</string>
+    <string name="dev_name">Salek Masud Parvez</string>
+    <string name="dev_designation">AI Engineer</string>
+    <string name="dev_country">Bangladesh (BD)</string>
+    <string name="dev_email">salekmasudparvez@gmail.com</string>
+    <string name="dev_portfolio_display">salekmasudparvez.vercel.app</string>
+    <string name="dev_portfolio_url">https://salekmasudparvez.vercel.app</string>
 </resources>

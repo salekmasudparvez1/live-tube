@@ -3,7 +3,9 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.os.Build
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -23,7 +25,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,27 +42,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Subscriptions
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.HighQuality
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.PlaylistAdd
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -69,6 +72,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -87,15 +91,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
@@ -103,6 +112,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.auth.YouTubeAccountProfile
+import com.example.data.auth.YouTubeAuthManager
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.SubscriptionEntity
 import com.example.data.model.AudioStreamOption
@@ -123,6 +134,10 @@ import com.example.ui.theme.SelfPromoSegmentColor
 import com.example.ui.theme.SponsorSegmentColor
 import kotlin.math.roundToInt
 
+private fun PlayerEngineMode.isWebMode(): Boolean =
+    this == PlayerEngineMode.YOUTUBE_EMBED_FALLBACK ||
+        this == PlayerEngineMode.YOUTUBE_MOBILE_WEB_FALLBACK
+
 @Composable
 fun PlayerOverlay(
     playerState: PlayerUiState,
@@ -139,6 +154,9 @@ fun PlayerOverlay(
     onAddToPlaylist: (playlistId: Long, VideoItem) -> Unit,
     onCreatePlaylistAndAdd: (name: String, VideoItem) -> Unit,
     onShareVideo: (VideoItem) -> Unit,
+    authProfile: YouTubeAccountProfile = YouTubeAccountProfile(),
+    authRefreshKey: Int = 0,
+    onRequestSignIn: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (!playerState.isVisible || playerState.currentVideo == null) return
@@ -154,6 +172,10 @@ fun PlayerOverlay(
             VideoViewport(
                 playerState = playerState,
                 mediaController = mediaController,
+                authProfile = authProfile,
+                authRefreshKey = authRefreshKey,
+                onRequestSignIn = onRequestSignIn,
+                onRetryNative = { playerController.playVideo(playerState.currentVideo) },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -165,6 +187,10 @@ fun PlayerOverlay(
             FloatingPopupPlayer(
                 playerState = playerState,
                 mediaController = mediaController,
+                authProfile = authProfile,
+                authRefreshKey = authRefreshKey,
+                onRequestSignIn = onRequestSignIn,
+                onRetryNative = { playerController.playVideo(playerState.currentVideo) },
                 onTogglePlayPause = { playerController.togglePlayPause() },
                 onExpand = {
                     isFloatingPopup = false
@@ -216,7 +242,10 @@ fun PlayerOverlay(
         onStartAudioDownload = onStartAudioDownload,
         onAddToPlaylist = onAddToPlaylist,
         onCreatePlaylistAndAdd = onCreatePlaylistAndAdd,
-        onShareVideo = onShareVideo
+        onShareVideo = onShareVideo,
+        authProfile = authProfile,
+        authRefreshKey = authRefreshKey,
+        onRequestSignIn = onRequestSignIn
     )
 }
 
@@ -225,12 +254,23 @@ fun PlayerOverlay(
 private fun VideoViewport(
     playerState: PlayerUiState,
     mediaController: MediaController?,
+    authProfile: YouTubeAccountProfile,
+    authRefreshKey: Int,
+    onRequestSignIn: () -> Unit,
+    onRetryNative: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val video = playerState.currentVideo ?: return
 
     Box(modifier = modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         when {
+            playerState.requiresSignIn && !authProfile.isSignedIn -> {
+                SignInRequiredOverlay(
+                    onSignIn = onRequestSignIn,
+                    onRetry = onRetryNative,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             playerState.isAudioOnlyMode -> {
                 AsyncImage(
                     model = video.thumbnailUrl,
@@ -248,7 +288,7 @@ private fun VideoViewport(
                         Icon(
                             imageVector = Icons.Default.Headphones,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = Color.White,
                             modifier = Modifier.size(44.dp)
                         )
                         Spacer(modifier = Modifier.height(6.dp))
@@ -263,6 +303,20 @@ private fun VideoViewport(
             playerState.engineMode == PlayerEngineMode.YOUTUBE_EMBED_FALLBACK -> {
                 YouTubeEmbedWebView(
                     videoId = video.id,
+                    useMobileWatchPage = false,
+                    authRefreshKey = authRefreshKey,
+                    onRequestSignIn = onRequestSignIn,
+                    onRetryNative = onRetryNative,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            playerState.engineMode == PlayerEngineMode.YOUTUBE_MOBILE_WEB_FALLBACK -> {
+                YouTubeEmbedWebView(
+                    videoId = video.id,
+                    useMobileWatchPage = true,
+                    authRefreshKey = authRefreshKey,
+                    onRequestSignIn = onRequestSignIn,
+                    onRetryNative = onRetryNative,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -303,43 +357,27 @@ private fun VideoViewport(
     }
 }
 
+/**
+ * Fixes YouTube Error 152-4 by loading the embed URL directly with an explicit
+ * app-package Referer header (matching YouTube's Android WebView origin check).
+ * Also supports direct m.youtube.com watch mode for videos whose creators block embedding.
+ */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun YouTubeEmbedWebView(
     videoId: String,
+    useMobileWatchPage: Boolean,
+    authRefreshKey: Int,
+    onRequestSignIn: () -> Unit,
+    onRetryNative: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val html = remember(videoId) {
-        """
-        <!DOCTYPE html>
-        <html>
-        <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-        <meta name="referrer" content="strict-origin-when-cross-origin">
-        <style>
-          * { box-sizing: border-box; }
-          html, body { margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }
-          iframe { position:absolute; top:0; left:0; width:100%; height:100%; border:0; }
-        </style>
-        </head>
-        <body>
-          <iframe
-            id="ytplayer"
-            src="https://www.youtube.com/embed/$videoId?autoplay=1&playsinline=1&rel=0&modestbranding=1&fs=1&enablejsapi=1&origin=https://www.youtube.com"
-            title="YouTube video player"
-            referrerpolicy="strict-origin-when-cross-origin"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-            allowfullscreen>
-          </iframe>
-        </body>
-        </html>
-        """.trimIndent()
-    }
-
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var isWebLoading by remember(videoId) { mutableStateOf(true) }
+    var isWebLoading by remember(videoId, useMobileWatchPage, authRefreshKey) { mutableStateOf(true) }
+    var needsSignIn by remember(videoId, useMobileWatchPage, authRefreshKey) { mutableStateOf(false) }
+    val loadKey = "$videoId|$useMobileWatchPage|$authRefreshKey"
 
-    DisposableEffect(videoId) {
+    DisposableEffect(loadKey) {
         onDispose {
             webViewRef?.onPause()
             webViewRef?.stopLoading()
@@ -349,7 +387,34 @@ private fun YouTubeEmbedWebView(
         }
     }
 
+    fun loadTarget(wv: WebView) {
+        val appOrigin = "https://${wv.context.packageName}"
+        val targetUrl = if (useMobileWatchPage) {
+            "https://m.youtube.com/watch?v=$videoId&autoplay=1"
+        } else {
+            "https://www.youtube.com/embed/$videoId?autoplay=1&playsinline=1&rel=0&modestbranding=1&fs=1&enablejsapi=1&origin=$appOrigin&widget_referrer=$appOrigin"
+        }
+        val headers = mapOf(
+            "Referer" to appOrigin,
+            "Referrer-Policy" to "strict-origin-when-cross-origin"
+        )
+        wv.loadUrl(targetUrl, headers)
+    }
+
     Box(modifier = modifier.background(Color.Black)) {
+        if (needsSignIn) {
+            SignInRequiredOverlay(
+                onSignIn = onRequestSignIn,
+                onRetry = {
+                    needsSignIn = false
+                    isWebLoading = true
+                    webViewRef?.let { loadTarget(it) } ?: onRetryNative()
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            return@Box
+        }
+
         AndroidView(
             factory = { ctx ->
                 WebView(ctx).apply {
@@ -358,64 +423,89 @@ private fun YouTubeEmbedWebView(
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     setBackgroundColor(android.graphics.Color.BLACK)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.mediaPlaybackRequiresUserGesture = false
-                    settings.javaScriptCanOpenWindowsAutomatically = false
-                    settings.loadWithOverviewMode = true
-                    settings.useWideViewPort = true
-                    settings.cacheMode = WebSettings.LOAD_DEFAULT
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    settings.userAgentString =
-                        "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                    android.webkit.CookieManager.getInstance().setAcceptCookie(true)
-                    android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        mediaPlaybackRequiresUserGesture = false
+                        javaScriptCanOpenWindowsAutomatically = false
+                        setSupportMultipleWindows(false)
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        loadWithOverviewMode = true
+                        useWideViewPort = true
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        userAgentString =
+                            "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    }
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                            if (newProgress >= 75) {
-                                isWebLoading = false
-                            }
+                            if (newProgress >= 75) isWebLoading = false
                         }
                     }
                     webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(
+                            view: WebView?,
+                            url: String?,
+                            favicon: android.graphics.Bitmap?
+                        ) {
+                            if (url != null && YouTubeAuthManager.isGoogleSignInUrl(url)) {
+                                view?.stopLoading()
+                                isWebLoading = false
+                                needsSignIn = true
+                            }
+                        }
+
                         override fun onPageFinished(view: WebView?, url: String?) {
+                            if (url != null && YouTubeAuthManager.isGoogleSignInUrl(url)) {
+                                view?.stopLoading()
+                                isWebLoading = false
+                                needsSignIn = true
+                                return
+                            }
                             isWebLoading = false
+                            if (useMobileWatchPage) {
+                                // Hide mobile header/banners cleanly so video fills the player box
+                                view?.evaluateJavascript(
+                                    """
+                                    (function(){
+                                      var s = document.createElement('style');
+                                      s.innerHTML = 'ytm-mobile-topbar-renderer, ytm-pivot-bar-renderer, .watch-below-the-player, ytm-promoted-sparkles-web-renderer, .ytp-impression-link { display: none !important; } body { background:#000 !important; overflow:hidden !important; } .player-container, #player-container-id { position:fixed !important; top:0 !important; left:0 !important; width:100vw !important; height:100vh !important; z-index:9999 !important; background:#000 !important; }';
+                                      document.head.appendChild(s);
+                                    })();
+                                    """.trimIndent(),
+                                    null
+                                )
+                            }
                         }
 
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
-                            request: android.webkit.WebResourceRequest?
+                            request: WebResourceRequest?
                         ): Boolean {
-                            val host = request?.url?.host.orEmpty()
-                            return !(host.contains("youtube.com") ||
-                                host.contains("youtube-nocookie.com") ||
-                                host.contains("googlevideo.com") ||
-                                host.contains("ytimg.com") ||
-                                host.contains("google.com"))
+                            val rawUrl = request?.url?.toString().orEmpty()
+                            if (YouTubeAuthManager.isGoogleSignInUrl(rawUrl)) {
+                                view?.stopLoading()
+                                isWebLoading = false
+                                needsSignIn = true
+                                return true
+                            }
+                            return !YouTubeAuthManager.isSafePlayerWebUrl(rawUrl)
                         }
                     }
-                    tag = videoId
-                    loadDataWithBaseURL(
-                        "https://www.youtube.com",
-                        html,
-                        "text/html",
-                        "utf-8",
-                        "https://www.youtube.com"
-                    )
+                    tag = loadKey
+                    loadTarget(this)
                     webViewRef = this
                 }
             },
             update = { wv ->
-                if (wv.tag != videoId) {
-                    wv.tag = videoId
+                if (wv.tag != loadKey) {
+                    wv.tag = loadKey
+                    needsSignIn = false
                     isWebLoading = true
-                    wv.loadDataWithBaseURL(
-                        "https://www.youtube.com",
-                        html,
-                        "text/html",
-                        "utf-8",
-                        "https://www.youtube.com"
-                    )
+                    loadTarget(wv)
                 }
             },
             modifier = Modifier.fillMaxSize()
@@ -426,6 +516,73 @@ private fun YouTubeEmbedWebView(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.align(Alignment.Center)
             )
+        }
+    }
+}
+
+@Composable
+private fun SignInRequiredOverlay(
+    onSignIn: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .background(Color(0xFF0F0F0F))
+            .padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = "Sign in to confirm & watch",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "YouTube requires your Google account to play this video.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFAAAAAA),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onSignIn,
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.White,
+                    modifier = Modifier.testTag("player_signin_btn")
+                ) {
+                    Text(
+                        text = "Sign in",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color(0xFF0F0F0F),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 9.dp)
+                    )
+                }
+                Surface(
+                    onClick = onRetry,
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF272727),
+                    modifier = Modifier.testTag("player_signin_retry_btn")
+                ) {
+                    Text(
+                        text = "Retry",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -444,19 +601,18 @@ private fun DockedMiniPlayer(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 0.dp, vertical = 0.dp)
             .testTag("mini_player_bar")
             .clickable { onExpand() },
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 6.dp,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 4.dp,
         shadowElevation = 6.dp
     ) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(start = 8.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AsyncImage(
@@ -464,8 +620,8 @@ private fun DockedMiniPlayer(
                     contentDescription = video.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(width = 64.dp, height = 38.dp)
-                        .clip(MaterialTheme.shapes.small)
+                        .size(width = 68.dp, height = 40.dp)
+                        .clip(RoundedCornerShape(4.dp))
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -476,7 +632,7 @@ private fun DockedMiniPlayer(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${video.channelName} • ${playerState.selectedQualityLabel}",
+                        text = video.channelName,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -485,12 +641,12 @@ private fun DockedMiniPlayer(
                 }
                 IconButton(onClick = onOpenPopup) {
                     Icon(
-                        imageVector = Icons.Default.PictureInPictureAlt,
+                        imageVector = Icons.Outlined.PictureInPictureAlt,
                         contentDescription = "Floating popup player",
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                if (playerState.engineMode != PlayerEngineMode.YOUTUBE_EMBED_FALLBACK) {
+                if (!playerState.engineMode.isWebMode()) {
                     IconButton(onClick = onTogglePlayPause) {
                         Icon(
                             imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -531,6 +687,10 @@ private fun DockedMiniPlayer(
 private fun FloatingPopupPlayer(
     playerState: PlayerUiState,
     mediaController: MediaController?,
+    authProfile: YouTubeAccountProfile,
+    authRefreshKey: Int,
+    onRequestSignIn: () -> Unit,
+    onRetryNative: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onExpand: () -> Unit,
     onClose: () -> Unit
@@ -565,7 +725,7 @@ private fun FloatingPopupPlayer(
             shape = MaterialTheme.shapes.medium,
             tonalElevation = 10.dp,
             shadowElevation = 12.dp,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             Column {
                 Box(
@@ -576,6 +736,10 @@ private fun FloatingPopupPlayer(
                     VideoViewport(
                         playerState = playerState,
                         mediaController = mediaController,
+                        authProfile = authProfile,
+                        authRefreshKey = authRefreshKey,
+                        onRequestSignIn = onRequestSignIn,
+                        onRetryNative = onRetryNative,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -593,7 +757,7 @@ private fun FloatingPopupPlayer(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    if (playerState.engineMode != PlayerEngineMode.YOUTUBE_EMBED_FALLBACK) {
+                    if (!playerState.engineMode.isWebMode()) {
                         IconButton(onClick = onTogglePlayPause) {
                             Icon(
                                 imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -630,7 +794,10 @@ private fun ExpandedPlayerSheet(
     onStartAudioDownload: (StreamDetails, AudioStreamOption) -> Unit,
     onAddToPlaylist: (Long, VideoItem) -> Unit,
     onCreatePlaylistAndAdd: (String, VideoItem) -> Unit,
-    onShareVideo: (VideoItem) -> Unit
+    onShareVideo: (VideoItem) -> Unit,
+    authProfile: YouTubeAccountProfile,
+    authRefreshKey: Int,
+    onRequestSignIn: () -> Unit
 ) {
     val video = playerState.currentVideo ?: return
     val details = playerState.streamDetails
@@ -639,16 +806,41 @@ private fun ExpandedPlayerSheet(
     var showDownloadDialog by remember { mutableStateOf(false) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
     var descriptionExpanded by remember { mutableStateOf(false) }
+    var liked by remember(video.id) { mutableStateOf(false) }
+    var disliked by remember(video.id) { mutableStateOf(false) }
 
     val channelId = details?.channelId?.ifBlank { video.channelId } ?: video.channelId
     val channelName = details?.channelName?.ifBlank { video.channelName } ?: video.channelName
     val channelAvatar = details?.channelAvatarUrl?.ifBlank { video.channelAvatarUrl } ?: video.channelAvatarUrl
     val isSubscribed = channelId.isNotBlank() && subscriptions.any { it.channelId == channelId }
+    val views = details?.viewsCount?.takeIf { it >= 0L } ?: video.viewsCount
+    val uploadDate = details?.uploadDate?.takeIf { it.isNotBlank() } ?: video.publishedText
+    val baseLikes = details?.likesCount ?: -1L
+    val likeDisplay = when {
+        baseLikes > 0L && liked -> formatCompactNumber(baseLikes + 1L)
+        baseLikes > 0L -> formatCompactNumber(baseLikes)
+        liked -> "1"
+        else -> "Like"
+    }
+
+    val cycleEngine: () -> Unit = {
+        when (playerState.engineMode) {
+            PlayerEngineMode.EXOPLAYER_NATIVE, PlayerEngineMode.LOCAL_DOWNLOAD ->
+                playerController.switchToEmbedFallback()
+            PlayerEngineMode.YOUTUBE_EMBED_FALLBACK ->
+                playerController.switchToMobileWebFallback()
+            PlayerEngineMode.YOUTUBE_MOBILE_WEB_FALLBACK ->
+                playerController.playVideo(video)
+        }
+    }
 
     Surface(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (playerState.isFullscreen) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()),
+            .then(
+                if (playerState.isFullscreen) Modifier
+                else Modifier.statusBarsPadding().navigationBarsPadding()
+            ),
         color = MaterialTheme.colorScheme.background
     ) {
         if (playerState.isFullscreen) {
@@ -660,24 +852,21 @@ private fun ExpandedPlayerSheet(
                 VideoViewport(
                     playerState = playerState,
                     mediaController = mediaController,
+                    authProfile = authProfile,
+                    authRefreshKey = authRefreshKey,
+                    onRequestSignIn = onRequestSignIn,
+                    onRetryNative = { playerController.playVideo(video) },
                     modifier = Modifier.fillMaxSize()
                 )
-                PlayerViewportTopBar(
-                    playerState = playerState,
+                PlayerViewportOverlayControls(
+                    isFullscreen = true,
                     onMinimize = { playerController.setFullscreen(false) },
-                    onToggleEngine = {
-                        if (playerState.engineMode == PlayerEngineMode.YOUTUBE_EMBED_FALLBACK) {
-                            playerController.playVideo(video)
-                        } else {
-                            playerController.switchToEmbedFallback()
-                        }
-                    },
                     onToggleFullscreen = { playerController.setFullscreen(false) },
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
                 )
-                if (playerState.engineMode != PlayerEngineMode.YOUTUBE_EMBED_FALLBACK) {
+                if (!playerState.engineMode.isWebMode()) {
                     NativeTransportControls(
                         playerState = playerState,
                         playerController = playerController,
@@ -691,6 +880,7 @@ private fun ExpandedPlayerSheet(
             }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
+                // Edge-to-edge 16:9 YouTube viewport
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -700,38 +890,32 @@ private fun ExpandedPlayerSheet(
                     VideoViewport(
                         playerState = playerState,
                         mediaController = mediaController,
+                        authProfile = authProfile,
+                        authRefreshKey = authRefreshKey,
+                        onRequestSignIn = onRequestSignIn,
+                        onRetryNative = { playerController.playVideo(video) },
                         modifier = Modifier.fillMaxSize()
                     )
-                    PlayerViewportTopBar(
-                        playerState = playerState,
+                    PlayerViewportOverlayControls(
+                        isFullscreen = false,
                         onMinimize = { playerController.setMinimized(true) },
-                        onToggleEngine = {
-                            if (playerState.engineMode == PlayerEngineMode.YOUTUBE_EMBED_FALLBACK) {
-                                playerController.playVideo(video)
-                            } else {
-                                playerController.switchToEmbedFallback()
-                            }
-                        },
                         onToggleFullscreen = { playerController.setFullscreen(true) },
                         modifier = Modifier.align(Alignment.TopCenter)
                     )
                 }
 
-                // Native ExoPlayer controls + SponsorBlock seekbar
-                if (playerState.engineMode != PlayerEngineMode.YOUTUBE_EMBED_FALLBACK) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        tonalElevation = 2.dp
-                    ) {
+                // Native ExoPlayer controls (only when using native engine)
+                if (!playerState.engineMode.isWebMode()) {
+                    Surface(color = MaterialTheme.colorScheme.background) {
                         NativeTransportControls(
                             playerState = playerState,
                             playerController = playerController,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                         )
                     }
                 }
 
-                // SponsorBlock auto-skip Undo pill
+                // SponsorBlock auto-skip notice
                 AnimatedVisibility(
                     visible = playerState.lastSkippedNotice != null,
                     enter = fadeIn(),
@@ -745,12 +929,12 @@ private fun ExpandedPlayerSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Skipped ${notice.segment.category?.displayName ?: notice.segment.categoryKey} (${formatDuration((notice.segment.endSeconds - notice.segment.startSeconds).toLong().coerceAtLeast(1L))})",
+                                    text = "Skipped ${notice.segment.category?.displayName ?: notice.segment.categoryKey}",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer
                                 )
@@ -767,247 +951,351 @@ private fun ExpandedPlayerSheet(
                     }
                 }
 
-                playerState.errorMessage?.let { err ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-
+                // Authentic YouTube Watch Page scrollable content
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
+                    // 1. Video Title & Compact Single-Line Meta + "...more"
                     item {
-                        Text(
-                            text = details?.title?.ifBlank { video.title } ?: video.title,
-                            style = MaterialTheme.typography.headlineSmall
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val meta = buildList {
-                            if ((details?.viewsCount ?: video.viewsCount) >= 0) {
-                                add("${formatCompactNumber(details?.viewsCount ?: video.viewsCount)} views")
-                            }
-                            if (!details?.uploadDate.isNullOrBlank()) add(details!!.uploadDate)
-                            else if (video.publishedText.isNotBlank()) add(video.publishedText)
-                            if (playerState.sponsorSegments.isNotEmpty()) {
-                                add("${playerState.sponsorSegments.size} SponsorBlock segments")
-                            }
-                            if (!details?.sourceInstance.isNullOrBlank()) {
-                                add(details!!.sourceInstance.removePrefix("https://"))
-                            }
-                        }
-                        if (meta.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { descriptionExpanded = !descriptionExpanded }
+                                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 10.dp)
+                        ) {
                             Text(
-                                text = meta.joinToString(" • "),
+                                text = details?.title?.ifBlank { video.title } ?: video.title,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 18.sp,
+                                    lineHeight = 24.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = if (descriptionExpanded) 6 else 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            val metaLine = buildAnnotatedString {
+                                if (views >= 0L) {
+                                    append("${formatCompactNumber(views)} views")
+                                }
+                                if (uploadDate.isNotBlank()) {
+                                    if (length > 0) append("   ")
+                                    append(uploadDate)
+                                }
+                                if (length > 0) append("   ")
+                                withStyle(
+                                    SpanStyle(
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                ) {
+                                    append(if (descriptionExpanded) "less" else "...more")
+                                }
+                            }
+                            Text(
+                                text = metaLine,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    // Action Chips Strip
+                    // 2. YouTube Channel Row (NO card box, monochrome white Subscribe pill!)
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = channelId.isNotBlank()) {
+                                    onOpenChannel(channelId, channelName, channelAvatar)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ChannelAvatar(
+                                avatarUrl = channelAvatar,
+                                channelName = channelName,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = channelName,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                val subCount = details?.subscriberCount ?: -1L
+                                if (subCount > 0L) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = formatCompactNumber(subCount),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (channelId.isNotBlank()) {
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Surface(
+                                    onClick = { onToggleSubscribe(channelId, channelName, channelAvatar, isSubscribed) },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (isSubscribed) {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    } else {
+                                        MaterialTheme.colorScheme.onBackground
+                                    },
+                                    modifier = Modifier.testTag("player_subscribe_btn")
+                                ) {
+                                    Text(
+                                        text = if (isSubscribed) "Subscribed" else "Subscribe",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isSubscribed) {
+                                            MaterialTheme.colorScheme.onBackground
+                                        } else {
+                                            MaterialTheme.colorScheme.background
+                                        },
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Exact YouTube Horizontal Action Pills Row (filled #272727, monochrome icons)
                     item {
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            // Segmented Like / Dislike pill
                             item {
-                                AssistChip(
-                                    onClick = { playerController.switchToAudioOnly() },
-                                    label = { Text(if (playerState.isAudioOnlyMode) "Audio Active" else "Background Audio") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    }
-                                )
-                            }
-                            item {
-                                AssistChip(
-                                    onClick = {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                            onRequestSystemPip()
-                                        } else {
-                                            onEnterFloatingPopup()
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(20.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clickable {
+                                                    liked = !liked
+                                                    if (liked) disliked = false
+                                                }
+                                                .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = if (liked) Icons.Default.ThumbUp else Icons.Outlined.ThumbUp,
+                                                contentDescription = "Like video",
+                                                tint = MaterialTheme.colorScheme.onBackground,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = likeDisplay,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onBackground
+                                            )
                                         }
-                                    },
-                                    label = { Text("Popup") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .height(18.dp)
+                                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clickable {
+                                                    disliked = !disliked
+                                                    if (disliked) liked = false
+                                                }
+                                                .padding(start = 12.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (disliked) Icons.Default.ThumbDown else Icons.Outlined.ThumbDown,
+                                                contentDescription = "Dislike video",
+                                                tint = MaterialTheme.colorScheme.onBackground,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
+                                }
+                            }
+                            item {
+                                YtActionPill(
+                                    icon = Icons.Outlined.Share,
+                                    label = "Share",
+                                    onClick = { onShareVideo(video) }
                                 )
                             }
                             item {
-                                AssistChip(
-                                    onClick = { showQualityDialog = true },
-                                    label = { Text(playerState.selectedQualityLabel) },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.HighQuality, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    }
-                                )
-                            }
-                            item {
-                                AssistChip(
-                                    onClick = { showSpeedDialog = true },
-                                    label = { Text("${playerState.playbackSpeed}x") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    }
-                                )
-                            }
-                            item {
-                                AssistChip(
+                                YtActionPill(
+                                    icon = Icons.Outlined.Download,
+                                    label = "Download",
                                     onClick = { showDownloadDialog = true },
-                                    label = { Text("Download") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    },
                                     modifier = Modifier.testTag("player_download_btn")
                                 )
                             }
                             item {
-                                AssistChip(
-                                    onClick = { showPlaylistDialog = true },
-                                    label = { Text("Save") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.PlaylistAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                YtActionPill(
+                                    icon = Icons.Outlined.PlaylistAdd,
+                                    label = "Save",
+                                    onClick = { showPlaylistDialog = true }
+                                )
+                            }
+                            item {
+                                YtActionPill(
+                                    icon = if (playerState.isAudioOnlyMode) Icons.Default.Headphones else Icons.Outlined.Headphones,
+                                    label = if (playerState.isAudioOnlyMode) "Audio on" else "Audio",
+                                    onClick = { playerController.switchToAudioOnly() }
+                                )
+                            }
+                            item {
+                                YtActionPill(
+                                    icon = Icons.Outlined.PictureInPictureAlt,
+                                    label = "Popup",
+                                    onClick = {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) onRequestSystemPip()
+                                        else onEnterFloatingPopup()
                                     }
                                 )
                             }
                             item {
-                                AssistChip(
-                                    onClick = { onShareVideo(video) },
-                                    label = { Text("Share") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    }
+                                YtActionPill(
+                                    icon = Icons.Outlined.SwapHoriz,
+                                    label = when (playerState.engineMode) {
+                                        PlayerEngineMode.EXOPLAYER_NATIVE -> "Native"
+                                        PlayerEngineMode.YOUTUBE_EMBED_FALLBACK -> "Embed"
+                                        PlayerEngineMode.YOUTUBE_MOBILE_WEB_FALLBACK -> "Web"
+                                        PlayerEngineMode.LOCAL_DOWNLOAD -> "Offline"
+                                    },
+                                    onClick = cycleEngine
+                                )
+                            }
+                            item {
+                                YtActionPill(
+                                    icon = Icons.Outlined.HighQuality,
+                                    label = "Quality",
+                                    onClick = { showQualityDialog = true }
+                                )
+                            }
+                            item {
+                                YtActionPill(
+                                    icon = Icons.Outlined.Speed,
+                                    label = "${playerState.playbackSpeed}x",
+                                    onClick = { showSpeedDialog = true }
                                 )
                             }
                         }
                     }
 
-                    // Channel Row
+                    // 4. Subtle YouTube-style Description / Details Teaser Box
+                    val descText = details?.description?.takeIf { it.isNotBlank() } ?: video.description
                     item {
                         Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .clickable { descriptionExpanded = !descriptionExpanded }
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = channelId.isNotBlank()) {
-                                        onOpenChannel(channelId, channelName, channelAvatar)
-                                    }
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ChannelAvatar(
-                                    avatarUrl = channelAvatar,
-                                    channelName = channelName,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Text(
-                                        text = channelName,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = if (descriptionExpanded) "Description" else "About & Player",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onBackground
                                     )
-                                    val subCount = details?.subscriberCount ?: -1L
-                                    if (subCount > 0L) {
-                                        Text(
-                                            text = "${formatCompactNumber(subCount)} subscribers",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                    val badgeLabel = when (playerState.engineMode) {
+                                        PlayerEngineMode.EXOPLAYER_NATIVE -> "ExoPlayer"
+                                        PlayerEngineMode.YOUTUBE_EMBED_FALLBACK -> "YouTube Embed"
+                                        PlayerEngineMode.YOUTUBE_MOBILE_WEB_FALLBACK -> "YouTube Web"
+                                        PlayerEngineMode.LOCAL_DOWNLOAD -> "Offline"
                                     }
-                                }
-                                if (channelId.isNotBlank()) {
-                                    Button(
-                                        onClick = { onToggleSubscribe(channelId, channelName, channelAvatar, isSubscribed) },
-                                        colors = if (isSubscribed) {
-                                            ButtonDefaults.buttonColors(
-                                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                contentColor = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        } else {
-                                            ButtonDefaults.buttonColors()
+                                    Text(
+                                        text = buildString {
+                                            append(badgeLabel)
+                                            if (playerState.sponsorSegments.isNotEmpty()) {
+                                                append(" • ${playerState.sponsorSegments.size} skips")
+                                            }
                                         },
-                                        modifier = Modifier.testTag("player_subscribe_btn")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Subscriptions,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(if (isSubscribed) "Subscribed" else "Subscribe")
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = descText.ifBlank { "Tap 'Switch Player' below if a video is blocked from embedding." },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = if (descriptionExpanded) 40 else 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (descriptionExpanded) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { playerController.playVideo(video) }) {
+                                            Text("Native", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        OutlinedButton(onClick = { playerController.switchToEmbedFallback() }) {
+                                            Text("Embed", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        OutlinedButton(onClick = { playerController.switchToMobileWebFallback() }) {
+                                            Text("Web Player", style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Description
-                    val descText = details?.description?.takeIf { it.isNotBlank() } ?: video.description
-                    if (descText.isNotBlank()) {
-                        item {
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { descriptionExpanded = !descriptionExpanded }
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text(
-                                        text = "Description",
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = descText,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = if (descriptionExpanded) 40 else 3,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Related Videos
-                    val related = (details?.relatedVideos ?: emptyList()).distinctBy { it.id }.take(15)
+                    // 5. Full-bleed YouTube-style Up Next Videos Feed
+                    val related = (details?.relatedVideos ?: emptyList()).distinctBy { it.id }.take(18)
                     if (related.isNotEmpty()) {
                         item {
-                            HorizontalDivider()
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "Up Next",
-                                style = MaterialTheme.typography.titleLarge
+                                text = "Up next",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                             )
                         }
                         items(related, key = { it.id }) { item ->
-                            CompactVideoRowCard(
+                            VideoCard(
                                 video = item,
                                 onPlay = { playerController.playVideo(it) },
                                 onPlayAudio = { playerController.playVideo(it, audioOnly = true) },
+                                onOpenChannel = onOpenChannel,
                                 onWatchLater = {
                                     playlists.firstOrNull { p -> p.first.isDefaultWatchLater }?.let { wl ->
                                         onAddToPlaylist(wl.first.id, it)
                                     }
                                 },
-                                onShare = onShareVideo
+                                onShare = onShareVideo,
+                                edgeToEdge = true
                             )
                         }
                     }
@@ -1029,6 +1317,10 @@ private fun ExpandedPlayerSheet(
             },
             onSwitchEmbed = {
                 playerController.switchToEmbedFallback()
+                showQualityDialog = false
+            },
+            onSwitchWebPlayer = {
+                playerController.switchToMobileWebFallback()
                 showQualityDialog = false
             },
             onDismiss = { showQualityDialog = false }
@@ -1094,7 +1386,7 @@ private fun ExpandedPlayerSheet(
                             Text("${playlist.name} ($count)")
                         }
                     }
-                    androidx.compose.material3.OutlinedTextField(
+                    OutlinedTextField(
                         value = newListName,
                         onValueChange = { newListName = it },
                         label = { Text("New playlist name") },
@@ -1122,56 +1414,80 @@ private fun ExpandedPlayerSheet(
 }
 
 @Composable
-private fun PlayerViewportTopBar(
-    playerState: PlayerUiState,
+private fun YtActionPill(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(20.dp),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerViewportOverlayControls(
+    isFullscreen: Boolean,
     onMinimize: () -> Unit,
-    onToggleEngine: () -> Unit,
     onToggleFullscreen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.45f))
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = onMinimize) {
-            Icon(
-                imageVector = Icons.Default.ExpandMore,
-                contentDescription = stringResource(R.string.cd_mini_player),
-                tint = Color.White
-            )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onToggleEngine) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
-                    imageVector = Icons.Outlined.SwapHoriz,
-                    contentDescription = null,
+                    imageVector = Icons.Default.ExpandMore,
+                    contentDescription = stringResource(R.string.cd_mini_player),
                     tint = Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = if (playerState.engineMode == PlayerEngineMode.YOUTUBE_EMBED_FALLBACK) {
-                        "Try Native"
-                    } else {
-                        "Embed"
-                    },
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelMedium
+                    modifier = Modifier.size(22.dp)
                 )
             }
-            IconButton(onClick = onToggleFullscreen) {
+        }
+        IconButton(onClick = onToggleFullscreen) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
-                    imageVector = if (playerState.isFullscreen) {
-                        Icons.Default.FullscreenExit
-                    } else {
-                        Icons.Default.Fullscreen
-                    },
+                    imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                     contentDescription = stringResource(R.string.cd_fullscreen),
-                    tint = Color.White
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
@@ -1191,7 +1507,6 @@ private fun NativeTransportControls(
 
     Column(modifier = modifier.fillMaxWidth()) {
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            // SponsorBlock Segment Markers Track
             if (playerState.sponsorSegments.isNotEmpty() && durMs > 1000L) {
                 SponsorSegmentTrack(
                     segments = playerState.sponsorSegments,
@@ -1199,7 +1514,7 @@ private fun NativeTransportControls(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp)
-                        .height(6.dp)
+                        .height(5.dp)
                 )
             }
             Slider(
@@ -1214,7 +1529,7 @@ private fun NativeTransportControls(
                 colors = SliderDefaults.colors(
                     thumbColor = MaterialTheme.colorScheme.primary,
                     activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f)
+                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1259,7 +1574,8 @@ private fun NativeTransportControls(
             Text(
                 text = playerState.selectedQualityLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (playerState.isFullscreen) Color.White else MaterialTheme.colorScheme.primary
+                color = if (playerState.isFullscreen) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
             )
         }
     }
@@ -1299,37 +1615,34 @@ private fun QualityPickerDialog(
     onSelectVideo: (VideoStreamOption) -> Unit,
     onSelectAudioOnly: () -> Unit,
     onSwitchEmbed: () -> Unit,
+    onSwitchWebPlayer: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val muxedStreams = details?.videoStreams?.filter { !it.isVideoOnly }.orEmpty()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Stream Quality & Format") },
+        title = { Text("Quality & Player Engine") },
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 item {
-                    OutlinedButton(
-                        onClick = onSelectAudioOnly,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    OutlinedButton(onClick = onSelectAudioOnly, modifier = Modifier.fillMaxWidth()) {
                         Text("Audio Only (Background Play)")
                     }
                 }
                 items(muxedStreams) { stream ->
                     val formatTag = if (stream.mimeType.contains("mp4", true)) "MP4/H.264" else "WebM"
-                    OutlinedButton(
-                        onClick = { onSelectVideo(stream) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    OutlinedButton(onClick = { onSelectVideo(stream) }, modifier = Modifier.fillMaxWidth()) {
                         Text("${stream.qualityLabel} • $formatTag (${stream.fps}fps)")
                     }
                 }
                 item {
-                    OutlinedButton(
-                        onClick = onSwitchEmbed,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("YouTube Embed Player (Compatibility)")
+                    OutlinedButton(onClick = onSwitchEmbed, modifier = Modifier.fillMaxWidth()) {
+                        Text("YouTube Embed Player (Fixed 152-4)")
+                    }
+                }
+                item {
+                    OutlinedButton(onClick = onSwitchWebPlayer, modifier = Modifier.fillMaxWidth()) {
+                        Text("YouTube Mobile Web Player (Fallback)")
                     }
                 }
             }
@@ -1356,7 +1669,7 @@ private fun DownloadOptionsDialog(
         text = {
             if (videoOptions.isEmpty() && audioOptions.isEmpty()) {
                 Text(
-                    text = "Direct downloadable streams were not provided by the active Piped instance for this video. Try switching instances in Settings > Network & Diagnostics.",
+                    text = "Direct downloadable streams were not provided for this video. Try switching the fallback API instance in Settings > Network & Diagnostics.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             } else {

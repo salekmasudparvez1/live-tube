@@ -73,7 +73,8 @@ data class StreamDetails(
     val videoStreams: List<VideoStreamOption> = emptyList(),
     val audioStreams: List<AudioStreamOption> = emptyList(),
     val relatedVideos: List<VideoItem> = emptyList(),
-    val sourceInstance: String = ""
+    val sourceInstance: String = "",
+    val requiresSignIn: Boolean = false
 )
 
 enum class HomeCategory(val label: String, val searchQuery: String) {
@@ -158,6 +159,7 @@ enum class PreferredResolution(val label: String, val maxHeight: Int) {
 enum class PlayerEngineMode {
     EXOPLAYER_NATIVE,
     YOUTUBE_EMBED_FALLBACK,
+    YOUTUBE_MOBILE_WEB_FALLBACK,
     LOCAL_DOWNLOAD
 }
 

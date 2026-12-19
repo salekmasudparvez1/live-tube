@@ -8,10 +8,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.auth.YouTubeAccountProfile
 import com.example.data.model.PreferredFormat
 import com.example.data.model.PreferredResolution
 import com.example.data.model.SponsorCategory
 import com.example.ui.theme.ThemeMode
+import androidx.datastore.preferences.core.longPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -55,6 +57,11 @@ class AppPreferences(private val context: Context) {
         val API_INSTANCE_URL = stringPreferencesKey("api_instance_url")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
+        val ACCOUNT_SIGNED_IN = booleanPreferencesKey("yt_account_signed_in")
+        val ACCOUNT_DISPLAY_NAME = stringPreferencesKey("yt_account_display_name")
+        val ACCOUNT_EMAIL_HANDLE = stringPreferencesKey("yt_account_email_handle")
+        val ACCOUNT_AVATAR_URL = stringPreferencesKey("yt_account_avatar_url")
+        val ACCOUNT_VERIFIED_AT = longPreferencesKey("yt_account_verified_at")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -146,6 +153,37 @@ class AppPreferences(private val context: Context) {
             preferIpv4?.let { prefs[Keys.PREFER_IPV4] = it }
             apiInstanceUrl?.takeIf { it.startsWith("https://") }
                 ?.let { prefs[Keys.API_INSTANCE_URL] = it }
+        }
+    }
+
+    suspend fun currentAccountProfile(): YouTubeAccountProfile {
+        val prefs = context.dataStore.data.first()
+        return YouTubeAccountProfile(
+            isSignedIn = prefs[Keys.ACCOUNT_SIGNED_IN] ?: false,
+            displayName = prefs[Keys.ACCOUNT_DISPLAY_NAME].orEmpty(),
+            emailOrHandle = prefs[Keys.ACCOUNT_EMAIL_HANDLE].orEmpty(),
+            avatarUrl = prefs[Keys.ACCOUNT_AVATAR_URL].orEmpty(),
+            lastVerifiedAtMs = prefs[Keys.ACCOUNT_VERIFIED_AT] ?: 0L
+        )
+    }
+
+    suspend fun saveAccountProfile(profile: YouTubeAccountProfile) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ACCOUNT_SIGNED_IN] = profile.isSignedIn
+            prefs[Keys.ACCOUNT_DISPLAY_NAME] = profile.displayName
+            prefs[Keys.ACCOUNT_EMAIL_HANDLE] = profile.emailOrHandle
+            prefs[Keys.ACCOUNT_AVATAR_URL] = profile.avatarUrl.takeIf { it.startsWith("https://") }.orEmpty()
+            prefs[Keys.ACCOUNT_VERIFIED_AT] = profile.lastVerifiedAtMs
+        }
+    }
+
+    suspend fun clearAccountProfile() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.ACCOUNT_SIGNED_IN)
+            prefs.remove(Keys.ACCOUNT_DISPLAY_NAME)
+            prefs.remove(Keys.ACCOUNT_EMAIL_HANDLE)
+            prefs.remove(Keys.ACCOUNT_AVATAR_URL)
+            prefs.remove(Keys.ACCOUNT_VERIFIED_AT)
         }
     }
 }

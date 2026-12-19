@@ -1,8 +1,13 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,10 +21,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.UploadFile
@@ -49,14 +60,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.auth.YouTubeAccountProfile
 import com.example.data.local.UserSettings
 import com.example.data.model.PreferredFormat
 import com.example.data.model.PreferredResolution
 import com.example.data.model.SponsorCategory
+import com.example.ui.components.ChannelAvatar
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.SettingsUiState
 import com.example.ui.viewmodel.SettingsViewModel
@@ -70,6 +87,10 @@ fun SettingsScreen(
     settings: UserSettings,
     uiState: SettingsUiState,
     viewModel: SettingsViewModel,
+    authProfile: YouTubeAccountProfile = YouTubeAccountProfile(),
+    onOpenSignIn: () -> Unit = {},
+    onRefreshAccount: () -> Unit = {},
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -149,6 +170,92 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            // YouTube Account Authentication Card
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (authProfile.isSignedIn && authProfile.avatarUrl.startsWith("https://")) {
+                                ChannelAvatar(
+                                    avatarUrl = authProfile.avatarUrl,
+                                    channelName = authProfile.displayName.ifBlank { "YouTube" },
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.AccountCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (authProfile.isSignedIn) {
+                                        authProfile.displayName.ifBlank { "YouTube Account" }
+                                    } else {
+                                        "YouTube Account"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Text(
+                                    text = if (authProfile.isSignedIn) {
+                                        authProfile.emailOrHandle.ifBlank { "Active Google session on this device" }
+                                    } else {
+                                        "Sign in to play restricted videos & bypass bot checks"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        if (authProfile.isSignedIn) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onRefreshAccount,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_refresh_account_btn")
+                                ) {
+                                    Text("Refresh Session")
+                                }
+                                OutlinedButton(
+                                    onClick = onSignOut,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_signout_btn")
+                                ) {
+                                    Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Sign Out")
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = onOpenSignIn,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_signin_btn")
+                            ) {
+                                Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Sign in with Google")
+                            }
+                        }
+                    }
+                }
+            }
+
             // Android 7 & Conscrypt TLS Diagnostics Card
             item {
                 Card(
@@ -390,7 +497,7 @@ fun SettingsScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Backup & Export (No Google Account)", style = MaterialTheme.typography.titleLarge)
+                            Text("Backup & Export (Local JSON)", style = MaterialTheme.typography.titleLarge)
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -437,6 +544,28 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            // About & Developer Signature Card
+            item {
+                DeveloperSignatureCard(
+                    onOpenPortfolio = { url ->
+                        if (url.startsWith("https://")) {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                        }
+                    },
+                    onSendEmail = { email ->
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$email")).apply {
+                                    putExtra(Intent.EXTRA_SUBJECT, "LiveTube Feedback")
+                                }
+                            )
+                        }
+                    }
+                )
             }
         }
     }
@@ -491,3 +620,132 @@ private fun SettingSwitchRow(
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
+
+@Composable
+private fun DeveloperSignatureCard(
+    onOpenPortfolio: (String) -> Unit,
+    onSendEmail: (String) -> Unit
+) {
+    val devName = stringResource(R.string.dev_name)
+    val devDesignation = stringResource(R.string.dev_designation)
+    val devCountry = stringResource(R.string.dev_country)
+    val devEmail = stringResource(R.string.dev_email)
+    val portfolioDisplay = stringResource(R.string.dev_portfolio_display)
+    val portfolioUrl = stringResource(R.string.dev_portfolio_url)
+    val madeBy = stringResource(R.string.dev_credit_short)
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.testTag("developer_signature_card")
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "About & Developer",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Text(
+                        text = madeBy,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "SMP",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = devName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "$devDesignation • $devCountry",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = "This app was made by Parvez.",
+                style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSendEmail(devEmail) }
+                    .testTag("dev_email_btn")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Email,
+                        contentDescription = "Email developer",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = devEmail,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Button(
+                onClick = { onOpenPortfolio(portfolioUrl) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dev_portfolio_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Language,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Portfolio: $portfolioDisplay")
+            }
+        }
+    }
+}
+

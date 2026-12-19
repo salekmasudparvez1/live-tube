@@ -306,7 +306,9 @@ class YouTubeRepository(
                 ?: bestStreamSource?.viewsCount?.takeIf { it >= 0L }
                 ?: fallbackVideo?.viewsCount
                 ?: -1L,
-            likesCount = piped?.likesCount?.takeIf { it >= 0L } ?: -1L,
+            likesCount = nextMeta?.likesCount?.takeIf { it >= 0L }
+                ?: piped?.likesCount?.takeIf { it >= 0L }
+                ?: -1L,
             durationSeconds = bestStreamSource?.durationSeconds?.takeIf { it > 0L }
                 ?: piped?.durationSeconds?.takeIf { it > 0L }
                 ?: fallbackVideo?.durationSeconds
@@ -324,7 +326,8 @@ class YouTubeRepository(
             videoStreams = bestStreamSource?.videoStreams.orEmpty(),
             audioStreams = bestStreamSource?.audioStreams.orEmpty(),
             relatedVideos = mergedRelated,
-            sourceInstance = bestStreamSource?.sourceInstance ?: "YouTube Live Embed"
+            sourceInstance = bestStreamSource?.sourceInstance ?: "YouTube Live Embed",
+            requiresSignIn = bestStreamSource == null && (playerStreams?.requiresSignIn == true)
         )
     }
 

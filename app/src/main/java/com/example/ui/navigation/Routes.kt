@@ -23,3 +23,6 @@ data class ChannelRoute(
     val channelName: String = "",
     val channelAvatarUrl: String = ""
 )
+
+@Serializable
+data object AuthRoute

@@ -60,7 +60,8 @@ data class PlayerUiState(
     val playbackSpeed: Float = 1.0f,
     val sponsorSegments: List<SponsorSegment> = emptyList(),
     val lastSkippedNotice: SkippedSegmentNotice? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val requiresSignIn: Boolean = false
 )
 
 private data class PendingMediaRequest(
@@ -172,7 +173,8 @@ class PlayerController(
             while (isActive) {
                 val ctrl = _mediaController.value
                 val st = _state.value
-                if (ctrl != null && st.engineMode != PlayerEngineMode.YOUTUBE_EMBED_FALLBACK && st.currentVideo != null) {
+                if (ctrl != null && st.engineMode != PlayerEngineMode.YOUTUBE_EMBED_FALLBACK &&
+                    st.engineMode != PlayerEngineMode.YOUTUBE_MOBILE_WEB_FALLBACK && st.currentVideo != null) {
                     val pos = ctrl.currentPosition.coerceAtLeast(0L)
                     val dur = ctrl.duration.takeIf { it > 0L }
                         ?: (st.streamDetails?.durationSeconds?.times(1000L) ?: 0L)
@@ -238,7 +240,8 @@ class PlayerController(
                 durationMs = video.durationSeconds * 1000L,
                 sponsorSegments = emptyList(),
                 lastSkippedNotice = null,
-                errorMessage = null
+                errorMessage = null,
+                requiresSignIn = false
             )
         }
 
@@ -345,7 +348,8 @@ class PlayerController(
                         streamDetails = details,
                         engineMode = PlayerEngineMode.YOUTUBE_EMBED_FALLBACK,
                         selectedQualityLabel = "YouTube Player",
-                        sponsorSegments = segments
+                        sponsorSegments = segments,
+                        requiresSignIn = details.requiresSignIn
                     )
                 }
             }
@@ -501,10 +505,28 @@ class PlayerController(
         _state.update {
             it.copy(
                 engineMode = PlayerEngineMode.YOUTUBE_EMBED_FALLBACK,
-                selectedQualityLabel = "YouTube Player",
+                selectedQualityLabel = "Embed Player",
                 errorMessage = null
             )
         }
+    }
+
+    fun switchToMobileWebFallback() {
+        _mediaController.value?.pause()
+        _state.update {
+            it.copy(
+                engineMode = PlayerEngineMode.YOUTUBE_MOBILE_WEB_FALLBACK,
+                selectedQualityLabel = "Web Player",
+                errorMessage = null
+            )
+        }
+    }
+
+    fun retryCurrentVideoAfterAuth() {
+        val video = _state.value.currentVideo ?: return
+        val audioOnly = _state.value.isAudioOnlyMode
+        _state.update { it.copy(requiresSignIn = false, isMinimized = false) }
+        playVideo(video, audioOnly = audioOnly)
     }
 
     fun togglePlayPause() {
@@ -554,7 +576,10 @@ class PlayerController(
     }
 
     fun onAppBackgrounded(backgroundPlayEnabled: Boolean) {
-        if (!backgroundPlayEnabled && _state.value.engineMode != PlayerEngineMode.YOUTUBE_EMBED_FALLBACK) {
+        if (!backgroundPlayEnabled &&
+            _state.value.engineMode != PlayerEngineMode.YOUTUBE_EMBED_FALLBACK &&
+            _state.value.engineMode != PlayerEngineMode.YOUTUBE_MOBILE_WEB_FALLBACK
+        ) {
             _mediaController.value?.pause()
         }
     }

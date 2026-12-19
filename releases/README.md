@@ -8,11 +8,11 @@ This folder stores versioned APK builds of **LiveTube** alongside release metada
 | --- | --- |
 | **Version** | `v1.0` (versionCode `1`) |
 | **APK File** | [`releases/v1.0/LiveTube-v1.0.apk`](./v1.0/LiveTube-v1.0.apk) |
-| **Size** | ~26 MB |
+| **Size** | ~27 MB |
 | **Min Android** | Android 7.0 (API 24) |
 | **Target SDK** | Android API 37 |
 | **Package ID** | `com.aistudio.novapipe.mrxqzp` |
-| **SHA-256** | `e0430fae3d9124bd85471969be3a9868a16813caa5463a01a50165e974eba2e8` |
+| **SHA-256** | `963590c154a0fdfbcf4e6d81f17bd34fc2c4e7b78a3df65115714368b1056fce` |
 
 ## Verify Checksum
 

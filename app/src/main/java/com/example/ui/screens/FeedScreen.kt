@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -65,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.auth.YouTubeAccountProfile
 import com.example.data.local.SubscriptionEntity
 import com.example.data.model.ChannelInfo
 import com.example.data.model.HomeCategory
@@ -88,6 +90,8 @@ fun HomeScreen(
     onWatchLater: (VideoItem) -> Unit,
     onShareVideo: (VideoItem) -> Unit,
     onResolveQuickUrl: (String, (VideoItem) -> Unit, (ChannelInfo) -> Unit, (String) -> Unit) -> Unit,
+    authProfile: YouTubeAccountProfile = YouTubeAccountProfile(),
+    onOpenAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showUrlDialog by remember { mutableStateOf(false) }
@@ -98,9 +102,11 @@ fun HomeScreen(
 
     Column(modifier = modifier.fillMaxSize()) {
         LiveTubeTopBar(
+            authProfile = authProfile,
             onOpenUrl = { showUrlDialog = true },
             onRefresh = onRefresh,
-            onOpenSearch = onOpenSearch
+            onOpenSearch = onOpenSearch,
+            onOpenAccount = onOpenAccount
         )
 
         // YouTube-style Category Pill Strip
@@ -438,9 +444,11 @@ fun SubscriptionsScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LiveTubeTopBar(
+    authProfile: YouTubeAccountProfile,
     onOpenUrl: () -> Unit,
     onRefresh: () -> Unit,
-    onOpenSearch: () -> Unit
+    onOpenSearch: () -> Unit,
+    onOpenAccount: () -> Unit
 ) {
     TopAppBar(
         title = {
@@ -484,6 +492,25 @@ private fun LiveTubeTopBar(
                 modifier = Modifier.testTag("top_search_btn")
             ) {
                 Icon(Icons.Default.Search, contentDescription = "Search YouTube")
+            }
+            IconButton(
+                onClick = onOpenAccount,
+                modifier = Modifier.testTag("top_account_btn")
+            ) {
+                if (authProfile.isSignedIn && authProfile.avatarUrl.startsWith("https://")) {
+                    ChannelAvatar(
+                        avatarUrl = authProfile.avatarUrl,
+                        channelName = authProfile.displayName.ifBlank { "YouTube" },
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.AccountCircle,
+                        contentDescription = if (authProfile.isSignedIn) "YouTube account signed in" else "Sign in to YouTube"
+                    )
+                }
             }
         },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)

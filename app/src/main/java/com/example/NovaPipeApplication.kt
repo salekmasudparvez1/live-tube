@@ -5,6 +5,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.data.auth.YouTubeAuthManager
 import com.example.data.download.VideoDownloadManager
 import com.example.data.local.AppPreferences
 import com.example.data.local.LocalLibraryRepository
@@ -27,6 +28,7 @@ class AppContainer(private val application: Application) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val preferences = AppPreferences(application)
+    val authManager = YouTubeAuthManager(preferences)
 
     @Volatile
     private var preferIpv4Flag = true
@@ -43,7 +45,7 @@ class AppContainer(private val application: Application) {
     val database: NovaPipeDatabase by lazy { NovaPipeDatabase.build(application) }
     val libraryRepository: LocalLibraryRepository by lazy { LocalLibraryRepository(database, preferences) }
 
-    private val innerTubeClient by lazy { YouTubeInnerTubeClient(networkModule) }
+    private val innerTubeClient by lazy { YouTubeInnerTubeClient(networkModule, authManager) }
     private val pipedClient by lazy { PipedApiClient(networkModule) }
     private val htmlFallback by lazy { YouTubeHtmlFallback(networkModule) }
     private val sponsorBlockClient by lazy { SponsorBlockClient(networkModule) }
@@ -86,6 +88,7 @@ class AppContainer(private val application: Application) {
 
         appScope.launch {
             runCatching { libraryRepository.ensureWatchLaterExists() }
+            runCatching { authManager.loadSavedProfile() }
         }
     }
 }
