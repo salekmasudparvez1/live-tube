@@ -16,6 +16,7 @@ import {
   Smartphone,
   Sun,
   UserCircle2,
+  WifiOff,
   X
 } from 'lucide-react';
 import {
@@ -71,6 +72,7 @@ import { AuthView } from './components/AuthView';
 import { PlayerOverlay } from './components/PlayerOverlay';
 import { ChannelAvatar } from './components/VideoCard';
 import { ApkDownloadModal } from './components/ApkDownloadModal';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
 
 const NAV_ITEMS: Array<{ id: RouteTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', shortLabel: 'Home', icon: Home },
@@ -88,6 +90,7 @@ const LiveTubeLogoMark: React.FC<{ className?: string }> = ({ className = 'w-7 h
 );
 
 export function App() {
+  const isOnline = useOnlineStatus();
   // Initial persistent library snapshot
   const [initial] = useState<LibrarySnapshot>(() => loadLibrarySnapshot());
 
@@ -890,8 +893,8 @@ export function App() {
               className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-[var(--lt-primary)]/12 hover:bg-[var(--lt-primary)]/20 text-[var(--lt-primary)] text-[13.5px] font-semibold transition-colors"
             >
               <Smartphone className="w-4 h-4 shrink-0" />
-              <span className="truncate">Download APK</span>
-              <span className="ml-auto text-[10px] font-mono-num opacity-80">v1.0</span>
+              <span className="truncate">Install App</span>
+              <span className="ml-auto text-[10px] font-mono-num opacity-80">{APP_VERSION_LABEL}</span>
             </button>
           </div>
 
@@ -906,6 +909,15 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[var(--lt-bg)] text-[var(--lt-on-bg)] flex flex-col">
+      {!isOnline && (
+        <div
+          role="status"
+          className="sticky top-0 z-50 bg-amber-500/95 text-neutral-950 text-xs font-semibold px-3 py-1.5 flex items-center justify-center gap-2"
+        >
+          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <span>You are offline — showing saved local library and cached shell</span>
+        </div>
+      )}
       {/* Sticky YouTube Pro Header (auto-hides on mobile scroll down, instant reveal on scroll up) */}
       <header
         className={`sticky top-0 z-40 h-14 bg-[var(--lt-bg)]/95 backdrop-blur-md flex items-center justify-between gap-2 px-2.5 sm:px-4 transition-all duration-200 ${
@@ -1016,12 +1028,12 @@ export function App() {
           <button
             type="button"
             onClick={() => setShowApkModal(true)}
-            title="Download Android APK"
-            aria-label="Download Android APK"
+            title="Install LiveTube App"
+            aria-label="Install LiveTube App"
             className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)] transition-colors"
           >
             <Smartphone className="w-4 h-4 text-[var(--lt-primary)]" />
-            <span className="hidden lg:inline">APK</span>
+            <span className="hidden lg:inline">Install</span>
           </button>
           <button
             type="button"

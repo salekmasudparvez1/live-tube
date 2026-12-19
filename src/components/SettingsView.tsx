@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -31,6 +31,7 @@ import {
   APP_VERSION_LABEL,
   apiRunDiagnostics
 } from '../services/storage';
+import { checkLocalApkAvailable, usePWAInstall } from '../hooks/usePWAInstall';
 import { downloadTextFile } from '../utils/format';
 import { ChannelAvatar } from './VideoCard';
 
@@ -63,6 +64,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [showCustomInstance, setShowCustomInstance] = useState(false);
   const [customUrl, setCustomUrl] = useState(settings.apiInstanceUrl);
+  const [apkAvailable, setApkAvailable] = useState(false);
+  const { canPromptInstall, isInstalled, isIOS, promptInstall } = usePWAInstall();
+
+  useEffect(() => {
+    let active = true;
+    checkLocalApkAvailable(APK_RELEASE_INFO.downloadUrl).then((ok) => {
+      if (active) setApkAvailable(ok);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const runDiagnostics = async () => {
     setTesting(true);
@@ -413,53 +426,83 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </section>
 
-      {/* Android APK Download Card */}
+      {/* Install App & Local APK Card */}
       <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Smartphone className="w-5 h-5 text-[var(--lt-primary)]" />
             <h2 className="text-lg font-display font-semibold text-[var(--lt-on-bg)]">
-              LiveTube Android APK
+              Install LiveTube App
             </h2>
           </div>
           <span className="text-xs font-mono-num text-[var(--lt-on-surface-var)]">
-            v{APK_RELEASE_INFO.versionName} · {APK_RELEASE_INFO.sizeApprox}
+            {APP_VERSION_LABEL} · Direct Host
           </span>
         </div>
         <p className="text-xs text-[var(--lt-on-surface-var)] leading-relaxed">
-          Prefer the native Android app? Download {APK_RELEASE_INFO.apkFileName} for {APK_RELEASE_INFO.minAndroid} with Media3 background audio, Picture-in-Picture, and offline downloads.
+          Install LiveTube straight from this site onto Android, iOS, or Desktop as a standalone app — no external store or GitHub release download needed.
         </p>
         <div className="flex flex-col sm:flex-row gap-2 pt-1">
-          <a
-            href={APK_RELEASE_INFO.downloadUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            download={APK_RELEASE_INFO.apkFileName}
-            className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[var(--lt-primary)] text-white text-sm font-semibold hover:opacity-90"
-          >
-            <Download className="w-4 h-4" />
-            <span>Download APK ({APK_RELEASE_INFO.sizeApprox})</span>
-          </a>
-          <a
-            href={APK_RELEASE_INFO.releasesPageUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full border border-[var(--lt-outline)] text-sm font-semibold text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)]"
-          >
-            <span>GitHub Releases</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+          {isInstalled ? (
+            <div className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-sm font-semibold">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>Installed on this device</span>
+            </div>
+          ) : canPromptInstall ? (
+            <button
+              type="button"
+              onClick={() => {
+                promptInstall();
+              }}
+              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[var(--lt-primary)] text-white text-sm font-semibold hover:opacity-90"
+            >
+              <Download className="w-4 h-4" />
+              <span>Install App Now</span>
+            </button>
+          ) : (
+            <div className="flex-1 px-4 py-2.5 rounded-xl bg-[var(--lt-surface-high)] border border-[var(--lt-outline-var)] text-xs text-[var(--lt-on-surface-var)]">
+              {isIOS
+                ? 'In Safari, tap Share → Add to Home Screen to install LiveTube.'
+                : 'In Chrome/Edge, open the browser menu (⋮) and select “Install app” or “Add to Home screen”.'}
+            </div>
+          )}
+
+          {apkAvailable && (
+            <a
+              href={APK_RELEASE_INFO.downloadUrl}
+              download={APK_RELEASE_INFO.apkFileName}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full border border-[var(--lt-outline)] text-sm font-semibold text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)]"
+            >
+              <Download className="w-4 h-4" />
+              <span>Download APK</span>
+            </a>
+          )}
         </div>
+        {!apkAvailable && (
+          <p className="text-[11px] text-[var(--lt-on-surface-var)]">
+            Direct APK slot ready at <code className="font-mono-num text-[var(--lt-on-bg)]">{APK_RELEASE_INFO.dropInPath}</code> — drop a signed APK there to enable file downloads automatically.
+          </p>
+        )}
         <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--lt-on-surface-var)] pt-1">
           <span className="font-mono-num truncate">SHA-256: {APK_RELEASE_INFO.sha256.slice(0, 18)}…</span>
-          <a
-            href={APK_RELEASE_INFO.checksumUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-[var(--lt-tertiary)] font-semibold hover:underline shrink-0"
-          >
-            Verify checksum
-          </a>
+          <div className="flex items-center gap-3 shrink-0">
+            <a
+              href={APK_RELEASE_INFO.metadataUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] font-medium hover:underline"
+            >
+              version.json
+            </a>
+            <a
+              href={APK_RELEASE_INFO.checksumUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[var(--lt-tertiary)] font-semibold hover:underline"
+            >
+              SHA256SUMS.txt
+            </a>
+          </div>
         </div>
       </section>
 

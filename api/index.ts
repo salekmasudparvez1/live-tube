@@ -963,11 +963,10 @@ export function createApiApp() {
       minSdk: 24,
       apkSizeApprox: '~27 MB',
       sha256: '963590c154a0fdfbcf4e6d81f17bd34fc2c4e7b78a3df65115714368b1056fce',
-      repoUrl: 'https://github.com/salekmasudparvez1/live-tube',
-      downloadUrl: 'https://github.com/salekmasudparvez1/live-tube/releases/latest/download/LiveTube-v1.0.apk',
-      releasesUrl: 'https://github.com/salekmasudparvez1/live-tube/releases',
+      downloadUrl: '/downloads/LiveTube-v1.0.apk',
       checksumUrl: '/downloads/SHA256SUMS.txt',
-      metadataUrl: '/downloads/version.json'
+      metadataUrl: '/downloads/version.json',
+      pwaInstallable: true
     });
   });
 

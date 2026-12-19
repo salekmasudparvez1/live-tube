@@ -7,8 +7,10 @@ This folder stores versioned APK builds of **LiveTube** alongside release metada
 | Field | Value |
 | --- | --- |
 | **Version** | `v1.0` (versionCode `1`) |
-| **APK File** | [`releases/v1.0/LiveTube-v1.0.apk`](https://github.com/salekmasudparvez1/live-tube/releases/latest/download/LiveTube-v1.0.apk) |
-| **Releases Page** | [github.com/salekmasudparvez1/live-tube/releases](https://github.com/salekmasudparvez1/live-tube/releases) |
+| **APK Slot (Hosted by Project)** | `/downloads/LiveTube-v1.0.apk` (place compiled APK at `public/downloads/LiveTube-v1.0.apk`) |
+| **Checksum File** | `/downloads/SHA256SUMS.txt` |
+| **Metadata File** | `/downloads/version.json` |
+| **Web App Install (PWA)** | Open the deployed LiveTube site and click **Install App** (Android, iOS & Desktop) |
 | **Size** | ~27 MB |
 | **Min Android** | Android 7.0 (API 24) |
 | **Target SDK** | Android API 37 |

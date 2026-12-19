@@ -9,6 +9,7 @@ Fast, privacy-focused YouTube web client rewritten from the Android Kotlin/Compo
 - **SponsorBlock Integration**: Automatic skipping for Sponsor, Self-Promo, Interaction, Intro, and Outro segments with color-coded seekbar markers and one-tap Undo.
 - **Background Audio & Draggable Popup**: Switch seamlessly between full watch page, docked mini-player, draggable floating popup window, and audio-only background playback.
 - **Local Privacy & Backup**: Zero Google login required. Subscriptions, playlists (including Watch Later), watch history, search history, and downloads stay in `localStorage`. Supports full JSON backup/restore as well as NewPipe/BravePipe JSON and YouTube Takeout CSV imports.
+- **Installable App (PWA) & Local APK Slot**: Hosted directly from this project with standalone manifest, Workbox caching, Android/Desktop install button, iOS Add-to-Home-Screen guide, and offline banner. Placing a signed APK at `public/downloads/LiveTube-v1.0.apk` automatically activates `/downloads/LiveTube-v1.0.apk` direct downloads.
 
 ## Backend Proxy Routes (`server.ts`)
 
