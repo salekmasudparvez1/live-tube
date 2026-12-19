@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpLeft,
   History,
+  Loader2,
   Search,
   SlidersHorizontal,
   Trash2,
@@ -43,6 +44,8 @@ interface SearchViewProps {
   typeFilter: SearchTypeFilter;
   sortFilter: SearchSortFilter;
   isSearching: boolean;
+  isLoadingMore: boolean;
+  hasMore: boolean;
   isLoadingSuggestions: boolean;
   hasSearched: boolean;
   isEditingQuery: boolean;
@@ -50,6 +53,7 @@ interface SearchViewProps {
   subscriptions: SubscriptionEntity[];
   onQueryChange: (q: string) => void;
   onSubmitQuery: (q: string) => void;
+  onLoadMore: () => void;
   onTypeFilterChange: (t: SearchTypeFilter) => void;
   onSortFilterChange: (s: SearchSortFilter) => void;
   onDeleteRecent: (q: string) => void;
@@ -86,6 +90,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
   typeFilter,
   sortFilter,
   isSearching,
+  isLoadingMore,
+  hasMore,
   isLoadingSuggestions,
   hasSearched,
   isEditingQuery,
@@ -93,6 +99,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   subscriptions,
   onQueryChange,
   onSubmitQuery,
+  onLoadMore,
   onTypeFilterChange,
   onSortFilterChange,
   onDeleteRecent,
@@ -106,6 +113,20 @@ export const SearchView: React.FC<SearchViewProps> = ({
 }) => {
   const [sortOpen, setSortOpen] = useState(false);
   const showSuggestions = isEditingQuery || (!hasSearched && results.length === 0);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const target = sentinelRef.current;
+    if (!target || !hasMore || isSearching || isLoadingMore || showSuggestions) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) onLoadMore();
+      },
+      { rootMargin: '420px 0px' }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, isSearching, isLoadingMore, showSuggestions, onLoadMore, results.length]);
 
   const trimmed = query.trim();
   const matchingRecents = useMemo(() => {
@@ -390,6 +411,31 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     />
                   );
                 })}
+                {isLoadingMore &&
+                  Array.from({ length: 3 }).map((_, i) => (
+                    <VideoCardSkeleton key={`smore_${i}`} />
+                  ))}
+              </div>
+
+              <div ref={sentinelRef} className="mt-6 flex flex-col items-center justify-center min-h-[44px]">
+                {isLoadingMore ? (
+                  <div className="inline-flex items-center gap-2 text-xs text-[var(--lt-on-surface-var)]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[var(--lt-primary)]" />
+                    <span>Loading more results…</span>
+                  </div>
+                ) : hasMore ? (
+                  <button
+                    type="button"
+                    onClick={onLoadMore}
+                    className="px-5 py-2 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)] transition-colors"
+                  >
+                    Load more results
+                  </button>
+                ) : (
+                  <span className="text-xs text-[var(--lt-on-surface-var)]">
+                    No more results.
+                  </span>
+                )}
               </div>
             </div>
           )}

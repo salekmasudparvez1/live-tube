@@ -337,7 +337,35 @@ function collectSearchRenderers(element: any, out: any[], seen: Set<string>, max
   }
 }
 
-async function innerTubeSearch(query: string, typeFilter = 'ALL', sortFilter = 'RELEVANCE', maxItems = 25) {
+function extractContinuationToken(element: any): string | null {
+  if (!element || typeof element !== 'object') return null;
+  if (Array.isArray(element)) {
+    for (let i = element.length - 1; i >= 0; i--) {
+      const tok = extractContinuationToken(element[i]);
+      if (tok) return tok;
+    }
+    return null;
+  }
+  const direct = element?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+  if (typeof direct === 'string' && direct.length > 10) return direct;
+  const vals = Object.values(element);
+  for (let i = vals.length - 1; i >= 0; i--) {
+    const val = vals[i];
+    if (val && typeof val === 'object') {
+      const tok = extractContinuationToken(val);
+      if (tok) return tok;
+    }
+  }
+  return null;
+}
+
+async function innerTubeSearch(
+  query: string,
+  typeFilter = 'ALL',
+  sortFilter = 'RELEVANCE',
+  maxItems = 25,
+  continuation?: string
+): Promise<{ items: any[]; continuationToken: string | null }> {
   const payload: Record<string, any> = {
     context: {
       client: {
@@ -346,11 +374,15 @@ async function innerTubeSearch(query: string, typeFilter = 'ALL', sortFilter = '
         hl: 'en',
         gl: 'US'
       }
-    },
-    query
+    }
   };
-  const params = buildSearchParams(typeFilter, sortFilter);
-  if (params) payload.params = params;
+  if (continuation) {
+    payload.continuation = continuation;
+  } else {
+    payload.query = query;
+    const params = buildSearchParams(typeFilter, sortFilter);
+    if (params) payload.params = params;
+  }
 
   const res = await fetchWithTimeout(
     'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
@@ -365,14 +397,15 @@ async function innerTubeSearch(query: string, typeFilter = 'ALL', sortFilter = '
   const root = await res.json();
   const out: any[] = [];
   collectSearchRenderers(root, out, new Set(), maxItems);
-  if (sortFilter === 'VIEW_COUNT') {
+  const continuationToken = extractContinuationToken(root);
+  if (!continuation && sortFilter === 'VIEW_COUNT') {
     out.sort((a, b) => {
       const av = a.kind === 'video' ? a.video.viewsCount : -1;
       const bv = b.kind === 'video' ? b.video.viewsCount : -1;
       return bv - av;
     });
   }
-  return out;
+  return { items: out, continuationToken };
 }
 
 async function fetchPipedJson(instance: string, route: string, timeoutMs = 5500) {
@@ -928,33 +961,63 @@ function isAllowedInstanceUrl(rawUrl: string): boolean {
   }
 }
 
-async function createServer() {
+export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/apk-release', (_req, res) => {
+    return res.json({
+      appName: 'LiveTube',
+      versionName: '1.0',
+      webVersion: '1.1.0',
+      packageId: 'com.aistudio.novapipe.mrxqzp',
+      minSdk: 24,
+      apkSizeApprox: '~27 MB',
+      sha256: '963590c154a0fdfbcf4e6d81f17bd34fc2c4e7b78a3df65115714368b1056fce',
+      downloadUrl: 'https://devsmparvez.github.io/youtube-lite/releases/v1.0/LiveTube-v1.0.apk',
+      releasesUrl: 'https://github.com/salekmasudparvez1/live-tube/releases',
+      checksumUrl: '/downloads/SHA256SUMS.txt',
+      metadataUrl: '/downloads/version.json'
+    });
+  });
 
   app.get('/api/feed', async (req, res) => {
     const category = String(req.query.category || 'ALL').toUpperCase();
     const force = req.query.force === 'true';
+    const continuation = String(req.query.continuation || '').trim() || undefined;
     const instance = String(req.query.instance || DEFAULT_PIPED_INSTANCES[0]);
     const cacheKey = `feed:${category}`;
 
-    if (!force) {
+    if (!force && !continuation) {
       const cached = getCached(feedCache, cacheKey);
-      if (cached) return res.json({ videos: cached });
+      if (cached) return res.json(cached);
     }
 
     const query = HOME_CATEGORY_QUERIES[category] || HOME_CATEGORY_QUERIES.ALL;
     let lastError = '';
 
     try {
-      const items = await innerTubeSearch(query, 'VIDEOS', 'RELEVANCE', 24);
+      const { items, continuationToken } = await innerTubeSearch(
+        query,
+        'VIDEOS',
+        'RELEVANCE',
+        24,
+        continuation
+      );
       const videos = items.filter((i) => i.kind === 'video').map((i) => i.video);
-      if (videos.length > 0) {
-        setCached(feedCache, cacheKey, videos, 5 * 60_000);
-        return res.json({ videos });
+      if (videos.length > 0 || continuation) {
+        const payload = { videos, continuationToken };
+        if (!continuation && videos.length > 0) {
+          setCached(feedCache, cacheKey, payload, 5 * 60_000);
+        }
+        return res.json(payload);
       }
     } catch (e: any) {
       lastError = e?.message || 'InnerTube feed error';
+    }
+
+    if (continuation) {
+      return res.json({ videos: [], continuationToken: null });
     }
 
     try {
@@ -964,8 +1027,9 @@ async function createServer() {
         if (Array.isArray(data)) {
           const videos = data.map((item) => parsePipedVideoItem(item)).filter(Boolean);
           if (videos.length > 0) {
-            setCached(feedCache, cacheKey, videos, 5 * 60_000);
-            return res.json({ videos });
+            const payload = { videos, continuationToken: null };
+            setCached(feedCache, cacheKey, payload, 5 * 60_000);
+            return res.json(payload);
           }
         }
       } else {
@@ -975,8 +1039,9 @@ async function createServer() {
         );
         const videos = (data?.items || []).map((item: any) => parsePipedVideoItem(item)).filter(Boolean);
         if (videos.length > 0) {
-          setCached(feedCache, cacheKey, videos, 5 * 60_000);
-          return res.json({ videos });
+          const payload = { videos, continuationToken: null };
+          setCached(feedCache, cacheKey, payload, 5 * 60_000);
+          return res.json(payload);
         }
       }
     } catch (e: any) {
@@ -1035,17 +1100,28 @@ async function createServer() {
     const q = String(req.query.q || '').trim();
     const typeFilter = String(req.query.type || 'ALL').toUpperCase();
     const sortFilter = String(req.query.sort || 'RELEVANCE').toUpperCase();
+    const continuation = String(req.query.continuation || '').trim() || undefined;
     const instance = String(req.query.instance || DEFAULT_PIPED_INSTANCES[0]);
-    if (!q) return res.json({ results: [] });
+    if (!q && !continuation) return res.json({ results: [], continuationToken: null });
 
     let lastError = '';
     try {
-      const results = await innerTubeSearch(q, typeFilter, sortFilter, 26);
-      if (results.length > 0) {
-        return res.json({ results });
+      const { items: results, continuationToken } = await innerTubeSearch(
+        q,
+        typeFilter,
+        sortFilter,
+        26,
+        continuation
+      );
+      if (results.length > 0 || continuation) {
+        return res.json({ results, continuationToken });
       }
     } catch (e: any) {
       lastError = e?.message || 'InnerTube search failed';
+    }
+
+    if (continuation) {
+      return res.json({ results: [], continuationToken: null });
     }
 
     try {
@@ -1542,6 +1618,11 @@ async function createServer() {
     }
   });
 
+  return app;
+}
+
+async function createServer() {
+  const app = createApiApp();
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -1565,7 +1646,9 @@ async function createServer() {
   });
 }
 
-createServer().catch((err) => {
-  console.error('Failed to start LiveTube server:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  createServer().catch((err) => {
+    console.error('Failed to start LiveTube server:', err);
+    process.exit(1);
+  });
+}

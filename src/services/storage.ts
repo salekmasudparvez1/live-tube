@@ -27,6 +27,20 @@ import { extractChannelIdFromUrl } from '../utils/format';
 export const APP_VERSION = '1.1.0';
 export const APP_VERSION_LABEL = 'v1.1';
 
+export const APK_RELEASE_INFO = {
+  appName: 'LiveTube',
+  versionName: '1.0',
+  apkFileName: 'LiveTube-v1.0.apk',
+  sizeApprox: '~27 MB',
+  minAndroid: 'Android 7.0 (API 24)+',
+  packageId: 'com.aistudio.novapipe.mrxqzp',
+  sha256: '963590c154a0fdfbcf4e6d81f17bd34fc2c4e7b78a3df65115714368b1056fce',
+  downloadUrl: 'https://devsmparvez.github.io/youtube-lite/releases/v1.0/LiveTube-v1.0.apk',
+  releasesPageUrl: 'https://github.com/salekmasudparvez1/live-tube/releases',
+  checksumUrl: '/downloads/SHA256SUMS.txt',
+  metadataUrl: '/downloads/version.json'
+};
+
 const KEYS = {
   SUBSCRIPTIONS: 'livetube_subscriptions_v1',
   PLAYLISTS: 'livetube_playlists_v1',
@@ -369,15 +383,29 @@ export function parseImportBackupOrSubscriptions(
 }
 
 // API calls to Express backend proxy
-export async function apiFetchFeed(category: HomeCategory, instance: string, force = false): Promise<VideoItem[]> {
+export interface FeedPageResponse {
+  videos: VideoItem[];
+  continuationToken: string | null;
+}
+
+export async function apiFetchFeed(
+  category: HomeCategory,
+  instance: string,
+  force = false,
+  continuation?: string | null
+): Promise<FeedPageResponse> {
   const params = new URLSearchParams({ category, instance, force: String(force) });
+  if (continuation) params.set('continuation', continuation);
   const r = await fetch(`/api/feed?${params.toString()}`);
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
     throw new Error(err.error || 'Unable to load YouTube feed');
   }
   const data = await r.json();
-  return Array.isArray(data.videos) ? data.videos : [];
+  return {
+    videos: Array.isArray(data.videos) ? data.videos : [],
+    continuationToken: typeof data.continuationToken === 'string' ? data.continuationToken : null
+  };
 }
 
 export async function apiFetchSuggestions(query: string): Promise<string[]> {
@@ -388,20 +416,30 @@ export async function apiFetchSuggestions(query: string): Promise<string[]> {
   return Array.isArray(data.suggestions) ? data.suggestions : [];
 }
 
+export interface SearchPageResponse {
+  results: SearchResultItem[];
+  continuationToken: string | null;
+}
+
 export async function apiSearch(
   query: string,
   typeFilter: SearchTypeFilter,
   sortFilter: SearchSortFilter,
-  instance: string
-): Promise<SearchResultItem[]> {
+  instance: string,
+  continuation?: string | null
+): Promise<SearchPageResponse> {
   const params = new URLSearchParams({ q: query, type: typeFilter, sort: sortFilter, instance });
+  if (continuation) params.set('continuation', continuation);
   const r = await fetch(`/api/search?${params.toString()}`);
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
     throw new Error(err.error || 'Search failed. Check your connection and retry.');
   }
   const data = await r.json();
-  return Array.isArray(data.results) ? data.results : [];
+  return {
+    results: Array.isArray(data.results) ? data.results : [],
+    continuationToken: typeof data.continuationToken === 'string' ? data.continuationToken : null
+  };
 }
 
 export async function apiResolveDirectInput(input: string): Promise<DirectInputResolution> {

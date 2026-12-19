@@ -11,6 +11,7 @@ import {
   LogOut,
   Mail,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Upload,
   UserCircle2
@@ -25,6 +26,7 @@ import {
   YouTubeAccountProfile
 } from '../types/models';
 import {
+  APK_RELEASE_INFO,
   APP_VERSION,
   APP_VERSION_LABEL,
   apiRunDiagnostics
@@ -409,6 +411,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {backupMessage && (
           <p className="text-xs font-medium text-[var(--lt-tertiary)] pt-1">{backupMessage}</p>
         )}
+      </section>
+
+      {/* Android APK Download Card */}
+      <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Smartphone className="w-5 h-5 text-[var(--lt-primary)]" />
+            <h2 className="text-lg font-display font-semibold text-[var(--lt-on-bg)]">
+              LiveTube Android APK
+            </h2>
+          </div>
+          <span className="text-xs font-mono-num text-[var(--lt-on-surface-var)]">
+            v{APK_RELEASE_INFO.versionName} · {APK_RELEASE_INFO.sizeApprox}
+          </span>
+        </div>
+        <p className="text-xs text-[var(--lt-on-surface-var)] leading-relaxed">
+          Prefer the native Android app? Download {APK_RELEASE_INFO.apkFileName} for {APK_RELEASE_INFO.minAndroid} with Media3 background audio, Picture-in-Picture, and offline downloads.
+        </p>
+        <div className="flex flex-col sm:flex-row gap-2 pt-1">
+          <a
+            href={APK_RELEASE_INFO.downloadUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            download={APK_RELEASE_INFO.apkFileName}
+            className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[var(--lt-primary)] text-white text-sm font-semibold hover:opacity-90"
+          >
+            <Download className="w-4 h-4" />
+            <span>Download APK ({APK_RELEASE_INFO.sizeApprox})</span>
+          </a>
+          <a
+            href={APK_RELEASE_INFO.releasesPageUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full border border-[var(--lt-outline)] text-sm font-semibold text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)]"
+          >
+            <span>GitHub Releases</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--lt-on-surface-var)] pt-1">
+          <span className="font-mono-num truncate">SHA-256: {APK_RELEASE_INFO.sha256.slice(0, 18)}…</span>
+          <a
+            href={APK_RELEASE_INFO.checksumUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[var(--lt-tertiary)] font-semibold hover:underline shrink-0"
+          >
+            Verify checksum
+          </a>
+        </div>
       </section>
 
       {/* What's New in v1.1 */}

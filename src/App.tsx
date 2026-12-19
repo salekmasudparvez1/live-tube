@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUp,
   Clock,
   Download,
   History,
@@ -12,6 +13,7 @@ import {
   PlaySquare,
   Search,
   Settings,
+  Smartphone,
   Sun,
   UserCircle2,
   X
@@ -68,6 +70,7 @@ import { SettingsView } from './components/SettingsView';
 import { AuthView } from './components/AuthView';
 import { PlayerOverlay } from './components/PlayerOverlay';
 import { ChannelAvatar } from './components/VideoCard';
+import { ApkDownloadModal } from './components/ApkDownloadModal';
 
 const NAV_ITEMS: Array<{ id: RouteTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', shortLabel: 'Home', icon: Home },
@@ -111,8 +114,10 @@ export function App() {
   const [homeCategory, setHomeCategory] = useState<HomeCategory>('ALL');
   const [homeVideos, setHomeVideos] = useState<VideoItem[]>([]);
   const [homeLoading, setHomeLoading] = useState(false);
+  const [homeLoadingMore, setHomeLoadingMore] = useState(false);
+  const [homeContinuation, setHomeContinuation] = useState<string | null>(null);
   const [homeError, setHomeError] = useState<string | null>(null);
-  const homeCacheRef = useRef<Partial<Record<HomeCategory, VideoItem[]>>>({});
+  const homeCacheRef = useRef<Partial<Record<HomeCategory, { videos: VideoItem[]; continuationToken: string | null }>>>({});
 
   // Subscriptions feed state
   const [subFeedVideos, setSubFeedVideos] = useState<VideoItem[]>([]);
@@ -124,6 +129,8 @@ export function App() {
   const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
   const [searchLoadingSuggestions, setSearchLoadingSuggestions] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
+  const [searchContinuation, setSearchContinuation] = useState<string | null>(null);
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
   const [searchTypeFilter, setSearchTypeFilter] = useState<SearchTypeFilter>('ALL');
   const [searchSortFilter, setSearchSortFilter] = useState<SearchSortFilter>('RELEVANCE');
   const [searchLoading, setSearchLoading] = useState(false);
@@ -139,11 +146,18 @@ export function App() {
   const [channelLoading, setChannelLoading] = useState(false);
   const [channelError, setChannelError] = useState<string | null>(null);
 
-  // Quick URL paste modal
+  // Quick URL paste modal & APK download modal
   const [showUrlModal, setShowUrlModal] = useState(false);
+  const [showApkModal, setShowApkModal] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [urlResolving, setUrlResolving] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
+
+  // YouTube-style scroll system state
+  const [isScrolled, setIsScrolled] = useState(false);
+  const [headerHidden, setHeaderHidden] = useState(false);
+  const [showScrollTop, setShowScrollTop] = useState(false);
+  const lastScrollYRef = useRef(0);
 
   // Player state
   const [currentVideo, setCurrentVideo] = useState<VideoItem | null>(null);
@@ -200,20 +214,50 @@ export function App() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Load home feed per category with in-memory cache
+  // YouTube-style scroll listener: auto-hide header on scroll down (mobile), reveal on scroll up, back-to-top button
+  useEffect(() => {
+    let ticking = false;
+    const onScroll = () => {
+      if (ticking) return;
+      ticking = true;
+      window.requestAnimationFrame(() => {
+        const y = window.scrollY || 0;
+        const delta = y - lastScrollYRef.current;
+        setIsScrolled(y > 10);
+        setShowScrollTop(y > 560);
+
+        if (y < 72 || headerSearchFocused) {
+          setHeaderHidden(false);
+        } else if (delta > 10) {
+          setHeaderHidden(true);
+        } else if (delta < -6) {
+          setHeaderHidden(false);
+        }
+        lastScrollYRef.current = y;
+        ticking = false;
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [headerSearchFocused]);
+
+  // Load home feed per category with in-memory cache + continuation pagination
   const loadHomeFeed = useCallback(
     async (category: HomeCategory, force = false) => {
-      if (!force && homeCacheRef.current[category]?.length) {
-        setHomeVideos(homeCacheRef.current[category]!);
+      const cached = homeCacheRef.current[category];
+      if (!force && cached?.videos.length) {
+        setHomeVideos(cached.videos);
+        setHomeContinuation(cached.continuationToken);
         setHomeError(null);
         return;
       }
       setHomeLoading(true);
       setHomeError(null);
       try {
-        const list = await apiFetchFeed(category, settings.apiInstanceUrl, force);
-        homeCacheRef.current[category] = list;
-        setHomeVideos(list);
+        const page = await apiFetchFeed(category, settings.apiInstanceUrl, force);
+        homeCacheRef.current[category] = page;
+        setHomeVideos(page.videos);
+        setHomeContinuation(page.continuationToken);
       } catch (e: any) {
         setHomeError(e?.message || 'Unable to fetch YouTube feed. Tap Retry.');
       } finally {
@@ -222,6 +266,33 @@ export function App() {
     },
     [settings.apiInstanceUrl]
   );
+
+  const loadMoreHomeFeed = useCallback(async () => {
+    if (!homeContinuation || homeLoading || homeLoadingMore) return;
+    setHomeLoadingMore(true);
+    try {
+      const page = await apiFetchFeed(
+        homeCategory,
+        settings.apiInstanceUrl,
+        false,
+        homeContinuation
+      );
+      setHomeVideos((prev) => {
+        const seen = new Set(prev.map((v) => v.id));
+        const merged = [...prev, ...page.videos.filter((v) => !seen.has(v.id))];
+        homeCacheRef.current[homeCategory] = {
+          videos: merged,
+          continuationToken: page.continuationToken
+        };
+        return merged;
+      });
+      setHomeContinuation(page.continuationToken);
+    } catch {
+      // Stop auto-retry loop silently on transient failure
+    } finally {
+      setHomeLoadingMore(false);
+    }
+  }, [homeCategory, homeContinuation, homeLoading, homeLoadingMore, settings.apiInstanceUrl]);
 
   useEffect(() => {
     loadHomeFeed(homeCategory, false);
@@ -268,17 +339,28 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [searchQuery]);
 
-  // Navigation helpers
+  // Navigation helpers (tapping active tab scrolls to top smoothly; tapping Home at top refreshes like YouTube)
   const navigateTo = useCallback((route: RouteTab) => {
+    setMobileDrawerOpen(false);
+    setHeaderHidden(false);
+    if (route === activeRoute) {
+      if (window.scrollY > 80) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (route === 'home') {
+        loadHomeFeed(homeCategory, true);
+      } else if (route === 'subscriptions') {
+        refreshSubscriptionsFeed();
+      }
+      return;
+    }
     setActiveRoute((prev) => {
       if (prev !== route && prev !== 'channel' && prev !== 'auth') {
         setPreviousRoute(prev);
       }
       return route;
     });
-    setMobileDrawerOpen(false);
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, []);
+  }, [activeRoute, homeCategory, loadHomeFeed, refreshSubscriptionsFeed]);
 
   // Upsert watch history & open player
   const handlePlayVideo = useCallback(
@@ -439,9 +521,11 @@ export function App() {
 
       setSearchLoading(true);
       setSearchHasSearched(true);
+      setSearchContinuation(null);
       try {
-        const res = await apiSearch(q, type, sort, settings.apiInstanceUrl);
-        setSearchResults(res);
+        const page = await apiSearch(q, type, sort, settings.apiInstanceUrl);
+        setSearchResults(page.results);
+        setSearchContinuation(page.continuationToken);
       } catch (e: any) {
         setSearchError(e?.message || 'Search failed. Check your connection and retry.');
       } finally {
@@ -450,6 +534,48 @@ export function App() {
     },
     [handlePlayVideo, navigateTo, searchSortFilter, searchTypeFilter, settings.apiInstanceUrl]
   );
+
+  const loadMoreSearchResults = useCallback(async () => {
+    if (!searchContinuation || searchLoading || searchLoadingMore) return;
+    setSearchLoadingMore(true);
+    try {
+      const page = await apiSearch(
+        searchQuery,
+        searchTypeFilter,
+        searchSortFilter,
+        settings.apiInstanceUrl,
+        searchContinuation
+      );
+      setSearchResults((prev) => {
+        const seen = new Set(
+          prev.map((item) =>
+            item.kind === 'video' ? `v:${item.video.id}` : item.kind === 'channel' ? `c:${item.id}` : `p:${item.id}`
+          )
+        );
+        const next = page.results.filter((item) => {
+          const key =
+            item.kind === 'video' ? `v:${item.video.id}` : item.kind === 'channel' ? `c:${item.id}` : `p:${item.id}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        return [...prev, ...next];
+      });
+      setSearchContinuation(page.continuationToken);
+    } catch {
+      // ignore transient pagination failure
+    } finally {
+      setSearchLoadingMore(false);
+    }
+  }, [
+    searchContinuation,
+    searchLoading,
+    searchLoadingMore,
+    searchQuery,
+    searchSortFilter,
+    searchTypeFilter,
+    settings.apiInstanceUrl
+  ]);
 
   // Quick URL modal resolver
   const handleResolveUrlSubmit = async (e: React.FormEvent) => {
@@ -649,7 +775,7 @@ export function App() {
   }, [searchQuery, searchHistory, searchSuggestions]);
 
   const renderSidebarContent = (expanded: boolean) => (
-    <div className="flex flex-col h-full py-2 overflow-y-auto no-scrollbar">
+    <div className="flex flex-col h-full py-2 overflow-y-auto lt-scrollbar">
       {/* Primary Navigation */}
       <nav aria-label="Primary" className={expanded ? 'px-2.5 space-y-0.5' : 'px-1.5 space-y-1'}>
         {NAV_ITEMS.map((item) => {
@@ -754,6 +880,21 @@ export function App() {
             </>
           )}
 
+          <div className="px-2.5 mt-3">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileDrawerOpen(false);
+                setShowApkModal(true);
+              }}
+              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-[var(--lt-primary)]/12 hover:bg-[var(--lt-primary)]/20 text-[var(--lt-primary)] text-[13.5px] font-semibold transition-colors"
+            >
+              <Smartphone className="w-4 h-4 shrink-0" />
+              <span className="truncate">Download APK</span>
+              <span className="ml-auto text-[10px] font-mono-num opacity-80">v1.0</span>
+            </button>
+          </div>
+
           <div className="mt-auto pt-4 pb-3 px-5 text-[11px] text-[var(--lt-on-surface-var)]/75 leading-relaxed">
             <div>LiveTube {APP_VERSION_LABEL} · Local RSS</div>
             <div>Made by Parvez</div>
@@ -765,8 +906,16 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[var(--lt-bg)] text-[var(--lt-on-bg)] flex flex-col">
-      {/* Sticky YouTube Pro Header */}
-      <header className="sticky top-0 z-40 h-14 bg-[var(--lt-bg)]/95 backdrop-blur-md border-b border-[var(--lt-outline-var)]/60 flex items-center justify-between gap-2 px-2.5 sm:px-4">
+      {/* Sticky YouTube Pro Header (auto-hides on mobile scroll down, instant reveal on scroll up) */}
+      <header
+        className={`sticky top-0 z-40 h-14 bg-[var(--lt-bg)]/95 backdrop-blur-md flex items-center justify-between gap-2 px-2.5 sm:px-4 transition-all duration-200 ${
+          headerHidden ? '-translate-y-full md:translate-y-0' : 'translate-y-0'
+        } ${
+          isScrolled
+            ? 'border-b border-[var(--lt-outline-var)] shadow-sm shadow-black/20'
+            : 'border-b border-[var(--lt-outline-var)]/50'
+        }`}
+      >
         {/* Left: Menu + Brand */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           <button
@@ -862,8 +1011,18 @@ export function App() {
           )}
         </form>
 
-        {/* Right: Quick URL Paste, Theme Toggle, Profile */}
+        {/* Right: Download APK, Quick URL Paste, Theme Toggle, Profile */}
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowApkModal(true)}
+            title="Download Android APK"
+            aria-label="Download Android APK"
+            className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)] transition-colors"
+          >
+            <Smartphone className="w-4 h-4 text-[var(--lt-primary)]" />
+            <span className="hidden lg:inline">APK</span>
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -951,9 +1110,16 @@ export function App() {
               selectedCategory={homeCategory}
               videos={homeVideos}
               isLoading={homeLoading}
+              isLoadingMore={homeLoadingMore}
+              hasMore={Boolean(homeContinuation)}
+              headerHidden={headerHidden}
               errorMessage={homeError}
-              onSelectCategory={setHomeCategory}
+              onSelectCategory={(cat) => {
+                setHomeCategory(cat);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
               onRefresh={() => loadHomeFeed(homeCategory, true)}
+              onLoadMore={loadMoreHomeFeed}
               onPlayVideo={(v) => handlePlayVideo(v, false)}
               onPlayAudio={(v) => handlePlayVideo(v, true)}
               onOpenChannel={handleOpenChannel}
@@ -989,6 +1155,8 @@ export function App() {
               typeFilter={searchTypeFilter}
               sortFilter={searchSortFilter}
               isSearching={searchLoading}
+              isLoadingMore={searchLoadingMore}
+              hasMore={Boolean(searchContinuation)}
               isLoadingSuggestions={searchLoadingSuggestions}
               hasSearched={searchHasSearched}
               isEditingQuery={searchIsEditing}
@@ -999,6 +1167,7 @@ export function App() {
                 setSearchIsEditing(true);
               }}
               onSubmitQuery={(q) => runSearch(q)}
+              onLoadMore={loadMoreSearchResults}
               onTypeFilterChange={(t) => {
                 setSearchTypeFilter(t);
                 if (searchQuery.trim() && searchHasSearched) runSearch(searchQuery, t, searchSortFilter);
@@ -1255,6 +1424,25 @@ export function App() {
             </div>
           </form>
         </div>
+      )}
+
+      {/* APK Download Modal */}
+      <ApkDownloadModal
+        open={showApkModal}
+        onClose={() => setShowApkModal(false)}
+        onCopyToast={showToast}
+      />
+
+      {/* YouTube-style Floating Back to Top Button */}
+      {showScrollTop && !currentVideo && (
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          aria-label="Scroll back to top"
+          className="fixed bottom-18 md:bottom-6 right-4 sm:right-6 z-30 w-10 h-10 rounded-full bg-[var(--lt-surface-highest)]/95 backdrop-blur-md border border-[var(--lt-outline)] text-[var(--lt-on-bg)] shadow-xl flex items-center justify-center hover:bg-[var(--lt-primary)] hover:text-white hover:border-[var(--lt-primary)] transition-all"
+        >
+          <ArrowUp className="w-5 h-5" />
+        </button>
       )}
 
       {/* Toast Notification Snackbar */}

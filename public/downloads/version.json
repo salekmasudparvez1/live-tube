@@ -1,0 +1,30 @@
+{
+  "appName": "LiveTube",
+  "versionName": "1.0",
+  "versionCode": 1,
+  "packageId": "com.aistudio.novapipe.mrxqzp",
+  "minSdk": 24,
+  "targetSdk": 37,
+  "apkFile": "LiveTube-v1.0.apk",
+  "apkSizeApprox": "27 MB",
+  "sha256": "963590c154a0fdfbcf4e6d81f17bd34fc2c4e7b78a3df65115714368b1056fce",
+  "releaseDate": "2026-12-18",
+  "author": {
+    "name": "Salek Masud Parvez",
+    "designation": "AI Engineer",
+    "country": "Bangladesh (BD)",
+    "email": "salekmasudparvez@gmail.com",
+    "portfolio": "https://salekmasudparvez.vercel.app"
+  },
+  "highlights": [
+    "Real Google/YouTube HTTPS sign-in screen with device-local session cookies and SAPISIDHASH InnerTube authentication",
+    "Intercepts clipped YouTube login redirects inside the video player and auto-retries playback after sign-in",
+    "Account avatar button in the Home top bar plus session refresh and Sign Out controls in Settings",
+    "Direct YouTube InnerTube video search, feeds, channel browsing, and related videos",
+    "Updated ANDROID_VR/ANDROID/IOS/TVHTML5 InnerTube clients and ExoPlayer headers for reliable playback",
+    "Fixed YouTube embed Error 152-4 with proper Referer/origin headers and mobile Web Player fallback",
+    "Redesigned YouTube-style watch page with cardless channel row, Subscribe pill, monochrome action pills, and Up Next feed",
+    "YouTube-style pill search bar with live debounced autocomplete suggestions",
+    "SponsorBlock auto-skip, background audio, popup PiP, offline downloads, and local JSON backup"
+  ]
+}

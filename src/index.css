@@ -48,6 +48,11 @@
 }
 
 @layer base {
+  html {
+    scroll-behavior: smooth;
+    overscroll-behavior-y: contain;
+  }
+
   html,
   body {
     margin: 0;
@@ -80,6 +85,40 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+/* YouTube-style subtle thin scrollbar for desktop sidebar, watch page & main window */
+.lt-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.lt-scrollbar:hover {
+  scrollbar-color: var(--lt-outline) transparent;
+}
+
+.lt-scrollbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.lt-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.lt-scrollbar::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.lt-scrollbar:hover::-webkit-scrollbar-thumb {
+  background-color: var(--lt-outline);
+}
+
+.lt-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--lt-on-surface-var);
 }
 
 @keyframes lt-shimmer {

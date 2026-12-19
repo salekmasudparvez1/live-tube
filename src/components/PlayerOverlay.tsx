@@ -166,6 +166,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const nativeAudioRef = useRef<HTMLAudioElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const viewportContainerRef = useRef<HTMLDivElement | null>(null);
+  const watchScrollRef = useRef<HTMLDivElement | null>(null);
   const lastSavedSecRef = useRef(0);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
@@ -182,6 +183,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     setDurationSec(video.durationSeconds || 0);
     setIsPlaying(true);
     lastSavedSecRef.current = 0;
+    watchScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }, [video?.id]);
 
   // Select optimal playback engine when streamDetails arrives
@@ -736,7 +738,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const audioDownloadOptions = streamDetails?.audioStreams.filter((s) => s.url) || [];
 
   return (
-    <div className="fixed inset-0 z-50 bg-[var(--lt-bg)] overflow-y-auto">
+    <div
+      ref={watchScrollRef}
+      className="fixed inset-0 z-50 bg-[var(--lt-bg)] overflow-y-auto lt-scrollbar scroll-smooth"
+    >
       {/* Slim Top Controls Strip inside Watch View */}
       <div className="sticky top-0 z-30 h-12 px-3 sm:px-6 flex items-center justify-between bg-[var(--lt-bg)]/95 backdrop-blur-md border-b border-[var(--lt-outline-var)]/60">
         <div className="flex items-center gap-2 min-w-0">

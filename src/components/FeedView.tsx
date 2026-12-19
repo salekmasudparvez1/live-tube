@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { RefreshCw, Search, Upload } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Loader2, RefreshCw, Search, Upload } from 'lucide-react';
 import {
   HOME_CATEGORIES,
   HomeCategory,
@@ -12,9 +12,13 @@ interface HomeViewProps {
   selectedCategory: HomeCategory;
   videos: VideoItem[];
   isLoading: boolean;
+  isLoadingMore: boolean;
+  hasMore: boolean;
+  headerHidden: boolean;
   errorMessage: string | null;
   onSelectCategory: (cat: HomeCategory) => void;
   onRefresh: () => void;
+  onLoadMore: () => void;
   onPlayVideo: (video: VideoItem) => void;
   onPlayAudio: (video: VideoItem) => void;
   onOpenChannel: (id: string, name: string, avatar: string) => void;
@@ -26,9 +30,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
   selectedCategory,
   videos,
   isLoading,
+  isLoadingMore,
+  hasMore,
+  headerHidden,
   errorMessage,
   onSelectCategory,
   onRefresh,
+  onLoadMore,
   onPlayVideo,
   onPlayAudio,
   onOpenChannel,
@@ -44,40 +52,129 @@ export const HomeView: React.FC<HomeViewProps> = ({
     });
   }, [videos]);
 
+  // YouTube-style horizontal chip strip scroll arrows
+  const chipScrollerRef = useRef<HTMLDivElement>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const updateChipArrows = useCallback(() => {
+    const el = chipScrollerRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 6);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 6);
+  }, []);
+
+  useEffect(() => {
+    updateChipArrows();
+    window.addEventListener('resize', updateChipArrows);
+    return () => window.removeEventListener('resize', updateChipArrows);
+  }, [updateChipArrows]);
+
+  const scrollChips = (dir: -1 | 1) => {
+    chipScrollerRef.current?.scrollBy({ left: dir * 240, behavior: 'smooth' });
+  };
+
+  // Convert vertical mouse wheel to horizontal scroll inside chip bar (desktop polish)
+  const handleChipWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const el = chipScrollerRef.current;
+    if (!el || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    if (el.scrollWidth > el.clientWidth) {
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    }
+  };
+
+  // YouTube-style infinite scroll via IntersectionObserver
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const target = sentinelRef.current;
+    if (!target || !hasMore || isLoading || isLoadingMore) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          onLoadMore();
+        }
+      },
+      { rootMargin: '420px 0px' }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, isLoading, isLoadingMore, onLoadMore, uniqueVideos.length]);
+
   return (
     <div className="flex flex-col min-h-full">
-      {/* Sticky YouTube-style Category Filter Bar */}
-      <div className="sticky top-14 z-20 bg-[var(--lt-bg)]/95 backdrop-blur-md border-b border-[var(--lt-outline-var)]/60">
-        <div className="flex items-center gap-2 px-4 sm:px-6 py-2.5 overflow-x-auto no-scrollbar">
-          {HOME_CATEGORIES.map((cat) => {
-            const active = selectedCategory === cat.id;
-            return (
+      {/* Sticky YouTube-style Category Filter Bar with edge fades & scroll arrows */}
+      <div
+        className={`sticky z-20 bg-[var(--lt-bg)]/95 backdrop-blur-md border-b border-[var(--lt-outline-var)]/60 transition-[top] duration-200 ${
+          headerHidden ? 'top-0 md:top-14' : 'top-14'
+        }`}
+      >
+        <div className="relative flex items-center px-4 sm:px-6 py-2.5">
+          {/* Left fade + arrow button */}
+          {canScrollLeft && (
+            <div className="hidden sm:flex items-center absolute left-4 top-0 bottom-0 pr-6 z-10 bg-gradient-to-r from-[var(--lt-bg)] via-[var(--lt-bg)]/90 to-transparent pointer-events-none">
               <button
-                key={cat.id}
                 type="button"
-                onClick={() => onSelectCategory(cat.id)}
-                className={`px-3.5 py-1.5 rounded-lg text-[13.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-                  active
-                    ? 'bg-[var(--lt-on-bg)] text-[var(--lt-bg)]'
-                    : 'bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-highest)]'
-                }`}
+                onClick={() => scrollChips(-1)}
+                aria-label="Scroll categories left"
+                className="pointer-events-auto w-8 h-8 rounded-full flex items-center justify-center text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] transition-colors"
               >
-                {cat.label}
+                <ChevronLeft className="w-5 h-5" />
               </button>
-            );
-          })}
+            </div>
+          )}
+
+          <div
+            ref={chipScrollerRef}
+            onScroll={updateChipArrows}
+            onWheel={handleChipWheel}
+            className="flex-1 flex items-center gap-2 overflow-x-auto no-scrollbar scroll-smooth pr-2"
+          >
+            {HOME_CATEGORIES.map((cat) => {
+              const active = selectedCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => onSelectCategory(cat.id)}
+                  className={`px-3.5 py-1.5 rounded-lg text-[13.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? 'bg-[var(--lt-on-bg)] text-[var(--lt-bg)]'
+                      : 'bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-highest)]'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Right fade + arrow button */}
+          {canScrollRight && (
+            <div className="hidden sm:flex items-center absolute right-14 top-0 bottom-0 pl-6 z-10 bg-gradient-to-l from-[var(--lt-bg)] via-[var(--lt-bg)]/90 to-transparent pointer-events-none">
+              <button
+                type="button"
+                onClick={() => scrollChips(1)}
+                aria-label="Scroll categories right"
+                className="pointer-events-auto w-8 h-8 rounded-full flex items-center justify-center text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] transition-colors"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={onRefresh}
             disabled={isLoading}
             title="Refresh feed"
             aria-label="Refresh feed"
-            className="ml-auto w-8 h-8 rounded-lg flex items-center justify-center bg-[var(--lt-surface-high)] text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-highest)] transition-colors shrink-0"
+            className="ml-2 w-8 h-8 rounded-lg flex items-center justify-center bg-[var(--lt-surface-high)] text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-highest)] transition-colors shrink-0"
           >
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
           </button>
         </div>
-        {isLoading && (
+        {(isLoading || isLoadingMore) && (
           <div className="h-[2px] w-full bg-[var(--lt-surface-high)] overflow-hidden">
             <div className="h-full w-1/3 bg-[var(--lt-primary)] animate-pulse" />
           </div>
@@ -122,19 +219,47 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
-            {uniqueVideos.map((video) => (
-              <VideoCard
-                key={`${selectedCategory}_${video.id}`}
-                video={video}
-                onPlay={onPlayVideo}
-                onPlayAudio={onPlayAudio}
-                onOpenChannel={onOpenChannel}
-                onWatchLater={onWatchLater}
-                onShare={onShare}
-              />
-            ))}
-          </div>
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
+              {uniqueVideos.map((video) => (
+                <VideoCard
+                  key={`${selectedCategory}_${video.id}`}
+                  video={video}
+                  onPlay={onPlayVideo}
+                  onPlayAudio={onPlayAudio}
+                  onOpenChannel={onOpenChannel}
+                  onWatchLater={onWatchLater}
+                  onShare={onShare}
+                />
+              ))}
+              {isLoadingMore &&
+                Array.from({ length: 4 }).map((_, i) => (
+                  <VideoCardSkeleton key={`more_${i}`} />
+                ))}
+            </div>
+
+            {/* Infinite scroll sentinel + manual fallback */}
+            <div ref={sentinelRef} className="mt-8 flex flex-col items-center justify-center gap-3 min-h-[48px]">
+              {isLoadingMore ? (
+                <div className="inline-flex items-center gap-2 text-xs text-[var(--lt-on-surface-var)]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--lt-primary)]" />
+                  <span>Loading more videos…</span>
+                </div>
+              ) : hasMore ? (
+                <button
+                  type="button"
+                  onClick={onLoadMore}
+                  className="px-5 py-2 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)] transition-colors"
+                >
+                  Load more videos
+                </button>
+              ) : (
+                <span className="text-xs text-[var(--lt-on-surface-var)]">
+                  You've reached the end of this feed.
+                </span>
+              )}
+            </div>
+          </>
         )}
       </div>
     </div>
