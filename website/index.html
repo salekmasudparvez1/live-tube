@@ -1,0 +1,1020 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <!-- Primary SEO -->
+  <title>LiveTube — Fast, Privacy-Focused YouTube Client for Android (APK v1.0)</title>
+  <meta name="description" content="Download LiveTube v1.0 APK for Android 7+. A fast, lightweight, zero-login YouTube client with live search suggestions, SponsorBlock auto-skip, background audio, floating PiP, offline downloads, and local RSS subscriptions." />
+  <meta name="keywords" content="LiveTube, LiveTube APK, lightweight YouTube client Android, privacy YouTube app, SponsorBlock Android, background play YouTube, offline video downloader Android, RSS YouTube subscriptions, no login YouTube client, Android 7 YouTube app, youtube-lite" />
+  <meta name="author" content="LiveTube" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+  <meta name="theme-color" content="#0F0F0F" />
+  <link rel="canonical" href="https://devsmparvez.github.io/youtube-lite/" />
+
+  <!-- Open Graph / Social Sharing -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="LiveTube" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:title" content="LiveTube — Fast, Private YouTube Client for Android" />
+  <meta property="og:description" content="Stream videos with zero login, live YouTube-style search suggestions, SponsorBlock auto-skip, background audio, popup PiP, offline downloads, and local RSS subscriptions. Works on Android 7.0+." />
+  <meta property="og:url" content="https://devsmparvez.github.io/youtube-lite/" />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="LiveTube v1.0 — Lightweight Privacy-Focused YouTube APK" />
+  <meta name="twitter:description" content="Zero-login YouTube client for Android 7+ with live search autocomplete, SponsorBlock, background audio, popup playback, and JSON backups." />
+
+  <!-- Favicon (inline SVG matching app logo) -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 44'%3E%3Crect width='64' height='44' rx='12' fill='%23FF0033'/%3E%3Cpath d='M25 13l18 9-18 9V13z' fill='%23FFFFFF'/%3E%3C/svg%3E" />
+
+  <!-- Typography -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+
+  <!-- Structured Data: SoftwareApplication -->
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "LiveTube",
+      "alternateName": "youtube-lite",
+      "operatingSystem": "Android 7.0+",
+      "applicationCategory": "MultimediaApplication",
+      "softwareVersion": "1.0",
+      "fileSize": "26MB",
+      "description": "Fast, privacy-focused YouTube client for Android 7+ with live category feeds, YouTube-style autocomplete search, local RSS subscriptions, SponsorBlock auto-skip, background & popup playback, offline downloads, and JSON backup.",
+      "downloadUrl": "https://devsmparvez.github.io/youtube-lite/releases/v1.0/LiveTube-v1.0.apk",
+      "url": "https://devsmparvez.github.io/youtube-lite/",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "featureList": [
+        "Direct YouTube InnerTube video search and category feeds",
+        "YouTube-style pill search bar with live autocomplete suggestions",
+        "Zero-login local RSS channel subscriptions",
+        "SponsorBlock auto-skip with seekbar segment markers",
+        "Background audio playback via Media3 session",
+        "Floating popup player and Android Picture-in-Picture",
+        "Offline video and audio downloads",
+        "JSON backup export and NewPipe / YouTube Takeout CSV import",
+        "Android 7 TLS and IPv4 Wi-Fi compatibility engine"
+      ]
+    }
+  </script>
+
+  <!-- Structured Data: FAQPage -->
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Does LiveTube require a Google account or login?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. LiveTube works completely without logging in. Your subscriptions, playlists, watch history, and search history stay privately on your device."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which Android versions are supported?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "LiveTube supports Android 7.0 (API 24) and newer, including built-in TLS 1.2/1.3 and IPv4 DNS compatibility options for older devices."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I import my existing subscriptions?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. You can import NewPipe/BravePipe JSON subscription exports or YouTube Takeout CSV files directly in Settings, and export full JSON backups anytime."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I verify the downloaded APK file?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Every versioned APK inside releases/ includes a SHA256SUMS.txt file and version.json metadata so you can confirm file integrity before installing."
+          }
+        }
+      ]
+    }
+  </script>
+
+  <style>
+    :root {
+      --bg: #0f0f0f;
+      --bg-soft: #161616;
+      --surface: #1e1e1e;
+      --surface-high: #272727;
+      --border: #2f2f2f;
+      --text: #f1f1f1;
+      --muted: #aaaaaa;
+      --red: #ff0033;
+      --red-dark: #d9002b;
+      --blue: #3ea6ff;
+      --green: #00d46a;
+      --amber: #ffb24d;
+      --radius: 16px;
+      --max-w: 1180px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    img, svg { display: block; }
+
+    .container {
+      width: min(100% - 2rem, var(--max-w));
+      margin-inline: auto;
+    }
+
+    /* Ambient Hero Backdrop */
+    .ambient {
+      position: relative;
+      overflow: hidden;
+    }
+    .ambient::before {
+      content: "";
+      position: absolute;
+      inset: -180px auto auto 50%;
+      transform: translateX(-50%);
+      width: 960px;
+      height: 540px;
+      background: radial-gradient(circle at 38% 45%, rgba(255, 0, 51, 0.22), transparent 60%),
+                  radial-gradient(circle at 72% 40%, rgba(62, 166, 255, 0.14), transparent 55%);
+      filter: blur(42px);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    /* Navbar */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(15, 15, 15, 0.84);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 68px;
+      gap: 1rem;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-family: "Space Grotesk", sans-serif;
+      font-weight: 700;
+      font-size: 1.25rem;
+      letter-spacing: -0.02em;
+    }
+    .brand-icon {
+      width: 34px;
+      height: 24px;
+      border-radius: 7px;
+      background: var(--red);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 4px 16px rgba(255, 0, 51, 0.35);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 1.5rem;
+      font-size: 0.92rem;
+      color: var(--muted);
+    }
+    .nav-links a:hover { color: var(--text); }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      padding: 0.8rem 1.4rem;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: var(--red);
+      color: #fff;
+      box-shadow: 0 8px 28px rgba(255, 0, 51, 0.32);
+    }
+    .btn-primary:hover { background: var(--red-dark); transform: translateY(-1px); }
+    .btn-secondary {
+      background: var(--surface-high);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .btn-secondary:hover { background: #333333; transform: translateY(-1px); }
+    .btn-sm { padding: 0.55rem 1rem; font-size: 0.86rem; }
+
+    /* Hero */
+    .hero {
+      position: relative;
+      z-index: 1;
+      display: grid;
+      grid-template-columns: 1.12fr 0.88fr;
+      align-items: center;
+      gap: 3rem;
+      padding: 4.5rem 0 4rem;
+    }
+    .pill-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.35rem 0.85rem;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-bottom: 1.25rem;
+    }
+    .pill-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 10px var(--green);
+    }
+    h1 {
+      margin: 0 0 1rem;
+      font-family: "Space Grotesk", sans-serif;
+      font-size: clamp(2.4rem, 5vw, 3.85rem);
+      line-height: 1.07;
+      letter-spacing: -0.03em;
+    }
+    .gradient-text {
+      background: linear-gradient(120deg, #ffffff 30%, #ff5c77 75%, #ff0033 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .hero-sub {
+      margin: 0 0 2rem;
+      font-size: 1.08rem;
+      color: var(--muted);
+      max-width: 560px;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.85rem;
+      margin-bottom: 2rem;
+    }
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.85rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
+    }
+    .stat strong {
+      display: block;
+      font-family: "Space Grotesk", sans-serif;
+      font-size: 1.2rem;
+      color: var(--text);
+    }
+    .stat span {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    /* Interactive Phone Mockup */
+    .phone-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 1rem;
+    }
+    .phone {
+      width: min(100%, 312px);
+      background: #0a0a0a;
+      border: 6px solid #2a2a2a;
+      border-radius: 38px;
+      padding: 12px;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    }
+    .phone-notch {
+      width: 96px;
+      height: 18px;
+      background: #000;
+      border-radius: 999px;
+      margin: 0 auto 10px;
+    }
+    .phone-screen {
+      background: #0f0f0f;
+      border-radius: 26px;
+      overflow: hidden;
+      min-height: 468px;
+      display: flex;
+      flex-direction: column;
+      border: 1px solid #222;
+    }
+    .screen-pane { display: none; flex: 1; flex-direction: column; }
+    .screen-pane.active { display: flex; }
+    .mock-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      font-weight: 700;
+      font-size: 0.92rem;
+    }
+    .mock-chips {
+      display: flex;
+      gap: 6px;
+      padding: 0 10px 10px;
+      overflow: hidden;
+    }
+    .mock-chip {
+      padding: 4px 10px;
+      border-radius: 7px;
+      font-size: 0.7rem;
+      background: #272727;
+      color: #eee;
+      white-space: nowrap;
+    }
+    .mock-chip.on { background: #fff; color: #0f0f0f; font-weight: 600; }
+    .mock-thumb {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: linear-gradient(135deg, #2d0c14 0%, #1a2433 65%, #0f0f0f 100%);
+      position: relative;
+      display: grid;
+      place-items: center;
+    }
+    .mock-thumb.alt {
+      background: linear-gradient(135deg, #102a43 0%, #1b3a4b 60%, #161616 100%);
+    }
+    .mock-badge {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      background: rgba(0, 0, 0, 0.85);
+      color: #fff;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.62rem;
+      padding: 2px 5px;
+      border-radius: 4px;
+    }
+    .mock-badge.live { background: rgba(255, 0, 51, 0.92); }
+    .mock-meta {
+      display: flex;
+      gap: 8px;
+      padding: 9px 10px 14px;
+      align-items: flex-start;
+    }
+    .mock-avatar {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: #4b0816;
+      color: #ffd9df;
+      display: grid;
+      place-items: center;
+      font-size: 0.7rem;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .mock-title { font-size: 0.78rem; font-weight: 600; line-height: 1.3; margin-bottom: 2px; }
+    .mock-sub { font-size: 0.66rem; color: #9a9a9a; }
+
+    /* Mock Search Pane */
+    .mock-search-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px;
+      border-bottom: 1px solid #222;
+    }
+    .mock-search-pill {
+      flex: 1;
+      height: 32px;
+      border-radius: 999px;
+      background: #272727;
+      display: flex;
+      align-items: center;
+      padding: 0 12px;
+      font-size: 0.76rem;
+      color: #f1f1f1;
+    }
+    .mock-sug-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      font-size: 0.78rem;
+      border-bottom: 1px solid rgba(255,255,255,0.03);
+    }
+    .mock-sug-left { display: flex; align-items: center; gap: 10px; }
+    .mock-sug-dim { color: #9a9a9a; font-size: 0.75rem; }
+
+    /* Mock Player Pane */
+    .mock-seekbar {
+      height: 4px;
+      background: #333;
+      position: relative;
+      margin: 0 10px;
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .mock-seekbar-fill {
+      width: 44%;
+      height: 100%;
+      background: var(--red);
+    }
+    .mock-sponsor {
+      position: absolute;
+      left: 56%;
+      width: 14%;
+      top: 0;
+      bottom: 0;
+      background: #00d400;
+    }
+    .mock-tabs {
+      display: flex;
+      gap: 6px;
+      background: var(--bg-soft);
+      padding: 5px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+    .mock-tab {
+      background: transparent;
+      border: 0;
+      color: var(--muted);
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 0.42rem 0.9rem;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .mock-tab.active {
+      background: var(--surface-high);
+      color: var(--text);
+    }
+
+    /* Sections */
+    section { padding: 4.5rem 0; }
+    .section-head {
+      text-align: center;
+      max-width: 680px;
+      margin: 0 auto 3rem;
+    }
+    .eyebrow {
+      color: var(--red);
+      font-size: 0.82rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      margin-bottom: 0.5rem;
+    }
+    h2 {
+      margin: 0 0 0.75rem;
+      font-family: "Space Grotesk", sans-serif;
+      font-size: clamp(1.8rem, 3.6vw, 2.5rem);
+      letter-spacing: -0.025em;
+    }
+    .section-sub { margin: 0; color: var(--muted); font-size: 1rem; }
+
+    /* Features Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1.15rem;
+    }
+    .card {
+      background: var(--bg-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.5rem;
+      transition: transform 0.18s ease, border-color 0.18s ease;
+    }
+    .card:hover {
+      transform: translateY(-3px);
+      border-color: rgba(255, 255, 255, 0.18);
+    }
+    .card-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 1rem;
+      background: rgba(255, 0, 51, 0.12);
+      color: #ff4d6d;
+      font-size: 1.2rem;
+    }
+    .card-icon.blue { background: rgba(62, 166, 255, 0.12); color: var(--blue); }
+    .card-icon.green { background: rgba(0, 212, 106, 0.12); color: var(--green); }
+    .card-icon.amber { background: rgba(255, 178, 77, 0.12); color: var(--amber); }
+    .card h3 {
+      margin: 0 0 0.45rem;
+      font-size: 1.06rem;
+      font-weight: 700;
+    }
+    .card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    /* Download Box */
+    .download-box {
+      background: linear-gradient(145deg, #1b1114 0%, #161616 55%, #121a24 100%);
+      border: 1px solid #35272b;
+      border-radius: 24px;
+      padding: 2.5rem;
+      display: grid;
+      grid-template-columns: 1.25fr 0.75fr;
+      gap: 2rem;
+      align-items: center;
+    }
+    .meta-table {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.75rem;
+      margin: 1.5rem 0;
+    }
+    .meta-item {
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 12px;
+      padding: 0.75rem 0.95rem;
+    }
+    .meta-item small {
+      display: block;
+      font-size: 0.72rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .meta-item strong {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.9rem;
+    }
+    .hash-bar {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      background: rgba(0, 0, 0, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 12px;
+      padding: 0.65rem 0.85rem;
+      margin-top: 0.75rem;
+    }
+    .hash-bar code {
+      flex: 1;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.74rem;
+      color: #d6e9ff;
+      overflow-wrap: anywhere;
+    }
+    .dl-panel {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      border-radius: 18px;
+      padding: 1.75rem;
+      text-align: center;
+    }
+    .dl-panel .version-tag {
+      display: inline-block;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.8rem;
+      color: var(--green);
+      background: rgba(0, 212, 106, 0.12);
+      padding: 0.25rem 0.7rem;
+      border-radius: 999px;
+      margin-bottom: 0.75rem;
+    }
+
+    /* FAQ */
+    .faq-list {
+      max-width: 780px;
+      margin: 0 auto;
+      display: grid;
+      gap: 0.75rem;
+    }
+    details {
+      background: var(--bg-soft);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1rem 1.25rem;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    summary::-webkit-details-marker { display: none; }
+    summary::after {
+      content: "+";
+      font-size: 1.3rem;
+      color: var(--muted);
+      transition: transform 0.2s ease;
+    }
+    details[open] summary::after {
+      transform: rotate(45deg);
+      color: var(--red);
+    }
+    details p {
+      margin: 0.75rem 0 0;
+      color: var(--muted);
+      font-size: 0.94rem;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 2.5rem 0;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    .footer-links { display: flex; gap: 1.25rem; flex-wrap: wrap; }
+    .footer-links a:hover { color: var(--text); }
+
+    @media (max-width: 920px) {
+      .hero, .download-box { grid-template-columns: 1fr; }
+      .hero { padding: 3rem 0; text-align: center; }
+      .hero-sub { margin-inline: auto; }
+      .hero-actions { justify-content: center; }
+      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .nav-links { display: none; }
+    }
+    @media (max-width: 600px) {
+      .grid { grid-template-columns: 1fr; }
+      .hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .meta-table { grid-template-columns: 1fr; }
+      .download-box { padding: 1.5rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a href="#" class="brand" aria-label="LiveTube Home">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M8 5v14l11-7z"/></svg>
+        </span>
+        <span>LiveTube</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#preview">Preview</a>
+        <a href="#download">Download APK</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <a href="../releases/v1.0/LiveTube-v1.0.apk" download class="btn btn-primary btn-sm">Download v1.0</a>
+    </div>
+  </header>
+
+  <main class="ambient">
+    <!-- Hero Section -->
+    <section class="container hero" id="preview">
+      <div>
+        <div class="pill-badge">
+          <span class="pill-dot" aria-hidden="true"></span>
+          <span>LiveTube v1.0 Released • Android 7.0+ Supported</span>
+        </div>
+        <h1>Watch YouTube <span class="gradient-text">Fast, Clean &amp; Private</span></h1>
+        <p class="hero-sub">
+          LiveTube is a lightweight Android YouTube client built with Kotlin &amp; Jetpack Compose. Enjoy direct InnerTube feeds, YouTube-style live search suggestions, SponsorBlock auto-skip, background audio, floating popup playback, and offline downloads — with zero Google login.
+        </p>
+        <div class="hero-actions">
+          <a href="../releases/v1.0/LiveTube-v1.0.apk" download class="btn btn-primary">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Download APK (v1.0 • 26 MB)
+          </a>
+          <a href="#features" class="btn btn-secondary">Explore Features</a>
+        </div>
+        <div class="hero-stats" role="list" aria-label="App highlights">
+          <div class="stat" role="listitem"><strong>Zero Login</strong><span>Local RSS privacy</span></div>
+          <div class="stat" role="listitem"><strong>Android 7+</strong><span>TLS &amp; IPv4 ready</span></div>
+          <div class="stat" role="listitem"><strong>SponsorBlock</strong><span>Auto-skip segments</span></div>
+          <div class="stat" role="listitem"><strong>26 MB</strong><span>Fast lightweight APK</span></div>
+        </div>
+      </div>
+
+      <!-- Interactive App Mockup -->
+      <div class="phone-wrap">
+        <div class="phone" role="img" aria-label="Interactive preview of LiveTube Android app screens">
+          <div class="phone-notch" aria-hidden="true"></div>
+          <div class="phone-screen">
+            <!-- Home Pane -->
+            <div class="screen-pane active" data-pane="home">
+              <div class="mock-topbar">
+                <span style="display:inline-flex;align-items:center;gap:6px;">
+                  <span style="width:20px;height:14px;background:#ff0033;border-radius:4px;display:inline-grid;place-items:center;">
+                    <svg width="8" height="8" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg>
+                  </span>
+                  LiveTube
+                </span>
+                <span style="color:#aaa;font-size:0.85rem;">⟳ &nbsp; ⌕</span>
+              </div>
+              <div class="mock-chips">
+                <span class="mock-chip on">All</span>
+                <span class="mock-chip">Live</span>
+                <span class="mock-chip">Music</span>
+                <span class="mock-chip">Tech</span>
+                <span class="mock-chip">Gaming</span>
+              </div>
+              <div class="mock-thumb">
+                <svg width="38" height="38" viewBox="0 0 24 24" fill="rgba(255,255,255,0.85)"><path d="M8 5v14l11-7z"/></svg>
+                <span class="mock-badge live">● LIVE</span>
+              </div>
+              <div class="mock-meta">
+                <div class="mock-avatar">L</div>
+                <div>
+                  <div class="mock-title">24/7 Lo-Fi Beats &amp; Coding Focus Stream</div>
+                  <div class="mock-sub">Live Studio • 42K watching • Live now</div>
+                </div>
+              </div>
+              <div class="mock-thumb alt">
+                <svg width="34" height="34" viewBox="0 0 24 24" fill="rgba(255,255,255,0.85)"><path d="M8 5v14l11-7z"/></svg>
+                <span class="mock-badge">14:28</span>
+              </div>
+              <div class="mock-meta">
+                <div class="mock-avatar" style="background:#0e2c47;color:#d1e9ff;">T</div>
+                <div>
+                  <div class="mock-title">Android Performance Deep Dive: Smooth 120Hz</div>
+                  <div class="mock-sub">Tech Craft • 184K views • 2 days ago</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Search Pane -->
+            <div class="screen-pane" data-pane="search">
+              <div class="mock-search-bar">
+                <span style="color:#f1f1f1;font-size:0.9rem;">←</span>
+                <div class="mock-search-pill">kotlin compose</div>
+              </div>
+              <div class="mock-sug-row">
+                <span class="mock-sug-left"><span>↺</span> <span>kotlin compose <strong>tutorial</strong></span></span>
+                <span class="mock-sug-dim">↖</span>
+              </div>
+              <div class="mock-sug-row">
+                <span class="mock-sug-left"><span>⌕</span> <span>kotlin compose <strong>navigation</strong></span></span>
+                <span class="mock-sug-dim">↖</span>
+              </div>
+              <div class="mock-sug-row">
+                <span class="mock-sug-left"><span>⌕</span> <span>kotlin compose <strong>animation</strong></span></span>
+                <span class="mock-sug-dim">↖</span>
+              </div>
+              <div class="mock-sug-row">
+                <span class="mock-sug-left"><span>⌕</span> <span>kotlin compose <strong>material 3</strong></span></span>
+                <span class="mock-sug-dim">↖</span>
+              </div>
+              <div class="mock-sug-row">
+                <span class="mock-sug-left"><span>⌕</span> <span>kotlin compose <strong>exoplayer</strong></span></span>
+                <span class="mock-sug-dim">↖</span>
+              </div>
+              <div class="mock-sug-row">
+                <span class="mock-sug-left"><span>⌕</span> <span>kotlin compose <strong>full course</strong></span></span>
+                <span class="mock-sug-dim">↖</span>
+              </div>
+              <div style="padding:14px 12px;color:#888;font-size:0.68rem;">
+                Clean YouTube-style pill bar • Instant live autocomplete • Zero voice-search clutter
+              </div>
+            </div>
+
+            <!-- Player Pane -->
+            <div class="screen-pane" data-pane="player">
+              <div class="mock-thumb">
+                <svg width="40" height="40" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg>
+                <span class="mock-badge">10:15 / 23:04</span>
+              </div>
+              <div style="padding:10px 0 6px;">
+                <div class="mock-seekbar">
+                  <div class="mock-seekbar-fill"></div>
+                  <div class="mock-sponsor" title="SponsorBlock segment"></div>
+                </div>
+              </div>
+              <div style="padding:6px 12px;">
+                <div class="mock-title" style="font-size:0.86rem;">Building Privacy-First Android Apps</div>
+                <div class="mock-sub" style="margin-top:3px;">128K views • 2 SponsorBlock segments</div>
+                <div class="mock-chips" style="padding:10px 0 6px;">
+                  <span class="mock-chip">Audio</span>
+                  <span class="mock-chip">Popup</span>
+                  <span class="mock-chip">720p</span>
+                  <span class="mock-chip">Save</span>
+                </div>
+                <div style="font-size:0.74rem;font-weight:700;margin:8px 0 6px;color:#ddd;">Up Next</div>
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+                  <div style="width:94px;aspect-ratio:16/9;background:#1a2433;border-radius:6px;flex-shrink:0;"></div>
+                  <div>
+                    <div class="mock-title" style="font-size:0.72rem;">Clean Architecture with Kotlin Flow</div>
+                    <div class="mock-sub">Dev Guide • 91K views</div>
+                  </div>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <div style="width:94px;aspect-ratio:16/9;background:#2d0c14;border-radius:6px;flex-shrink:0;"></div>
+                  <div>
+                    <div class="mock-title" style="font-size:0.72rem;">Offline Downloads &amp; Media3 Tips</div>
+                    <div class="mock-sub">Code Lab • 54K views</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mock-tabs" role="tablist" aria-label="App screen preview switcher">
+          <button type="button" class="mock-tab active" role="tab" aria-selected="true" data-target="home">Home Feed</button>
+          <button type="button" class="mock-tab" role="tab" aria-selected="false" data-target="search">Search</button>
+          <button type="button" class="mock-tab" role="tab" aria-selected="false" data-target="player">Player</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Section -->
+    <section class="container" id="features">
+      <div class="section-head">
+        <div class="eyebrow">Built for Speed &amp; Privacy</div>
+        <h2>Everything you expect — nothing you don’t</h2>
+        <p class="section-sub">Engineered with modern Android architecture to load fast, stay light on battery, and keep your viewing history entirely yours.</p>
+      </div>
+      <div class="grid">
+        <article class="card">
+          <div class="card-icon">⚡</div>
+          <h3>Direct YouTube InnerTube Fetching</h3>
+          <p>Loads trending feeds, searches, channel uploads, and Up Next related videos directly via YouTube’s fast JSON endpoints with automatic HTML &amp; Piped fallbacks.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon blue">⌕</div>
+          <h3>YouTube-Style Live Search</h3>
+          <p>Clean pill-shaped search bar with instant debounced autocomplete suggestions, bold completion highlights, history icons, insert arrows, and direct URL / @handle support.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon green">⏭</div>
+          <h3>SponsorBlock Auto-Skip</h3>
+          <p>Automatically skips sponsors, self-promos, intros, and outros while displaying color-coded markers right on the seekbar with one-tap Undo.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon amber">🎧</div>
+          <h3>Background Audio &amp; Popup PiP</h3>
+          <p>Keep listening with the screen off using Media3 background sessions, switch to a draggable floating popup player, or use native Android Picture-in-Picture.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon blue">📡</div>
+          <h3>Zero-Login RSS Subscriptions</h3>
+          <p>Follow channels locally via YouTube RSS feeds without signing into a Google account. Organize watch history and playlists completely offline on your phone.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon">💾</div>
+          <h3>Offline Downloads &amp; Backups</h3>
+          <p>Save video or audio streams for offline viewing, export full JSON backups, or import NewPipe/BravePipe JSON and YouTube Takeout CSV subscription lists.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Download Section -->
+    <section class="container" id="download">
+      <div class="download-box">
+        <div>
+          <div class="eyebrow">Official Release Folder</div>
+          <h2>Download LiveTube APK v1.0</h2>
+          <p class="section-sub">
+            Grab the latest versioned APK directly from the <code>releases/v1.0/</code> folder. Verify the SHA-256 checksum anytime for peace of mind.
+          </p>
+          <div class="meta-table">
+            <div class="meta-item"><small>Version</small><strong>v1.0 (build 1)</strong></div>
+            <div class="meta-item"><small>File Size</small><strong>~26 MB</strong></div>
+            <div class="meta-item"><small>Minimum OS</small><strong>Android 7.0 (API 24)</strong></div>
+            <div class="meta-item"><small>Package ID</small><strong>com.aistudio.novapipe.mrxqzp</strong></div>
+          </div>
+          <small style="color:var(--muted);font-weight:600;">SHA-256 Checksum</small>
+          <div class="hash-bar">
+            <code id="sha256-value">e0430fae3d9124bd85471969be3a9868a16813caa5463a01a50165e974eba2e8</code>
+            <button type="button" id="copy-hash-btn" class="btn btn-secondary btn-sm">Copy</button>
+          </div>
+        </div>
+        <div class="dl-panel">
+          <span class="version-tag">LATEST • v1.0</span>
+          <h3 style="margin:0 0 0.4rem;font-family:'Space Grotesk',sans-serif;font-size:1.35rem;">LiveTube-v1.0.apk</h3>
+          <p style="margin:0 0 1.35rem;color:var(--muted);font-size:0.88rem;">Includes InnerTube engine, live search suggestions, pull-to-refresh, shimmer skeletons, and Auto-Play Next.</p>
+          <a href="../releases/v1.0/LiveTube-v1.0.apk" download class="btn btn-primary" style="width:100%;margin-bottom:0.65rem;">Download APK</a>
+          <a href="../releases/v1.0/SHA256SUMS.txt" download class="btn btn-secondary btn-sm" style="width:100%;">View SHA256SUMS.txt</a>
+          <p style="margin:1rem 0 0;font-size:0.75rem;color:var(--muted);">Tip: Enable “Install unknown apps” for your browser on Android to install.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ Section -->
+    <section class="container" id="faq">
+      <div class="section-head">
+        <div class="eyebrow">Questions</div>
+        <h2>Frequently Asked Questions</h2>
+      </div>
+      <div class="faq-list">
+        <details>
+          <summary>Does LiveTube require a Google account or login?</summary>
+          <p>No. LiveTube is 100% zero-login. Subscriptions, playlists, watch history, and search history are stored privately on your device inside a local Room database.</p>
+        </details>
+        <details>
+          <summary>Does it work on older phones like Android 7?</summary>
+          <p>Yes. LiveTube supports Android 7.0 (API 24) and newer. It includes TLS 1.2/1.3 hardening and an optional IPv4-preferred DNS setting in Settings to prevent stalling on older routers.</p>
+        </details>
+        <details>
+          <summary>Can I move my subscriptions from NewPipe or YouTube Takeout?</summary>
+          <p>Yes. Open Settings &gt; Backup &amp; Export to import NewPipe/BravePipe JSON exports or YouTube Takeout CSV files, and export your full LiveTube database anytime.</p>
+        </details>
+        <details>
+          <summary>Where is the versioned APK stored in this repository?</summary>
+          <p>Every release is stored under <code>releases/v&lt;version&gt;/</code> — currently <code>releases/v1.0/LiveTube-v1.0.apk</code> alongside <code>SHA256SUMS.txt</code> and <code>version.json</code>.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div class="brand" style="font-size:1rem;">
+        <span class="brand-icon" style="width:26px;height:18px;border-radius:5px;" aria-hidden="true">
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg>
+        </span>
+        <span>LiveTube</span>
+      </div>
+      <div class="footer-links">
+        <a href="#features">Features</a>
+        <a href="#download">Download v1.0</a>
+        <a href="../releases/README.md">Release Notes</a>
+        <a href="https://github.com/devsmparvez/youtube-lite" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+      <span>Built for speed &amp; privacy on Android 7+.</span>
+    </div>
+  </footer>
+
+  <script>
+    // Interactive phone mockup screen switcher
+    const tabs = document.querySelectorAll('.mock-tab');
+    const panes = document.querySelectorAll('.screen-pane');
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const target = tab.dataset.target;
+        tabs.forEach((t) => {
+          const active = t === tab;
+          t.classList.toggle('active', active);
+          t.setAttribute('aria-selected', String(active));
+        });
+        panes.forEach((pane) => {
+          pane.classList.toggle('active', pane.dataset.pane === target);
+        });
+      });
+    });
+
+    // Copy SHA-256 checksum
+    const copyBtn = document.getElementById('copy-hash-btn');
+    const hashEl = document.getElementById('sha256-value');
+    copyBtn?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(hashEl.textContent.trim());
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1800);
+      } catch {
+        copyBtn.textContent = 'Select text';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1800);
+      }
+    });
+  </script>
+</body>
+</html>

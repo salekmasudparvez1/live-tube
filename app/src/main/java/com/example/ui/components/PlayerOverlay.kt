@@ -314,16 +314,21 @@ private fun YouTubeEmbedWebView(
         <!DOCTYPE html>
         <html>
         <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+        <meta name="referrer" content="strict-origin-when-cross-origin">
         <style>
+          * { box-sizing: border-box; }
           html, body { margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }
-          iframe { width:100%; height:100%; border:0; }
+          iframe { position:absolute; top:0; left:0; width:100%; height:100%; border:0; }
         </style>
         </head>
         <body>
           <iframe
-            src="https://www.youtube.com/embed/$videoId?autoplay=1&playsinline=1&rel=0"
-            allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+            id="ytplayer"
+            src="https://www.youtube.com/embed/$videoId?autoplay=1&playsinline=1&rel=0&modestbranding=1&fs=1&enablejsapi=1&origin=https://www.youtube.com"
+            title="YouTube video player"
+            referrerpolicy="strict-origin-when-cross-origin"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
             allowfullscreen>
           </iframe>
         </body>
@@ -332,35 +337,97 @@ private fun YouTubeEmbedWebView(
     }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var isWebLoading by remember(videoId) { mutableStateOf(true) }
 
     DisposableEffect(videoId) {
         onDispose {
+            webViewRef?.onPause()
             webViewRef?.stopLoading()
+            webViewRef?.loadUrl("about:blank")
             webViewRef?.destroy()
+            webViewRef = null
         }
     }
 
-    AndroidView(
-        factory = { ctx ->
-            WebView(ctx).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = false
-                settings.cacheMode = WebSettings.LOAD_DEFAULT
-                webChromeClient = WebChromeClient()
-                webViewClient = WebViewClient()
-                loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "utf-8", null)
-                webViewRef = this
-            }
-        },
-        update = { wv ->
-            if (wv.tag != videoId) {
-                wv.tag = videoId
-                wv.loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "utf-8", null)
-            }
-        },
-        modifier = modifier
-    )
+    Box(modifier = modifier.background(Color.Black)) {
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.loadWithOverviewMode = true
+                    settings.useWideViewPort = true
+                    settings.cacheMode = WebSettings.LOAD_DEFAULT
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    settings.userAgentString =
+                        "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+                    android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            if (newProgress >= 75) {
+                                isWebLoading = false
+                            }
+                        }
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            isWebLoading = false
+                        }
+
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?
+                        ): Boolean {
+                            val host = request?.url?.host.orEmpty()
+                            return !(host.contains("youtube.com") ||
+                                host.contains("youtube-nocookie.com") ||
+                                host.contains("googlevideo.com") ||
+                                host.contains("ytimg.com") ||
+                                host.contains("google.com"))
+                        }
+                    }
+                    tag = videoId
+                    loadDataWithBaseURL(
+                        "https://www.youtube.com",
+                        html,
+                        "text/html",
+                        "utf-8",
+                        "https://www.youtube.com"
+                    )
+                    webViewRef = this
+                }
+            },
+            update = { wv ->
+                if (wv.tag != videoId) {
+                    wv.tag = videoId
+                    isWebLoading = true
+                    wv.loadDataWithBaseURL(
+                        "https://www.youtube.com",
+                        html,
+                        "text/html",
+                        "utf-8",
+                        "https://www.youtube.com"
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (isWebLoading) {
+            CircularProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+    }
 }
 
 @Composable
@@ -931,11 +998,10 @@ private fun ExpandedPlayerSheet(
                             )
                         }
                         items(related, key = { it.id }) { item ->
-                            VideoCard(
+                            CompactVideoRowCard(
                                 video = item,
                                 onPlay = { playerController.playVideo(it) },
                                 onPlayAudio = { playerController.playVideo(it, audioOnly = true) },
-                                onOpenChannel = onOpenChannel,
                                 onWatchLater = {
                                     playlists.firstOrNull { p -> p.first.isDefaultWatchLater }?.let { wl ->
                                         onAddToPlaylist(wl.first.id, it)

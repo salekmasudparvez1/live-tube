@@ -1,0 +1,20 @@
+{
+  "appName": "LiveTube",
+  "versionName": "1.0",
+  "versionCode": 1,
+  "packageId": "com.aistudio.novapipe.mrxqzp",
+  "minSdk": 24,
+  "targetSdk": 37,
+  "apkFile": "LiveTube-v1.0.apk",
+  "apkSizeApprox": "26 MB",
+  "sha256": "e0430fae3d9124bd85471969be3a9868a16813caa5463a01a50165e974eba2e8",
+  "releaseDate": "2026-12-18",
+  "highlights": [
+    "Direct YouTube InnerTube video search, feeds, channel browsing, and related videos",
+    "YouTube-style pill search bar with live debounced autocomplete suggestions",
+    "Improved YouTube WebView embed fallback with loading indicator",
+    "Pull-to-refresh feeds and shimmer skeleton loading cards",
+    "Compact Up Next related videos and Auto-Play Next toggle",
+    "SponsorBlock auto-skip, background audio, popup PiP, offline downloads, and JSON backup"
+  ]
+}

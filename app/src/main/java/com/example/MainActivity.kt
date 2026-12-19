@@ -428,11 +428,17 @@ private fun NovaPipeAppShell(
                                 recentSearches = recent,
                                 subscriptions = subscriptions,
                                 onQueryChange = searchVm::updateQuery,
+                                onStartEditing = searchVm::startEditingQuery,
                                 onSubmitQuery = searchVm::submitQuery,
                                 onTypeFilterChange = searchVm::setTypeFilter,
                                 onSortFilterChange = searchVm::setSortFilter,
                                 onDeleteRecent = searchVm::deleteRecentSearch,
                                 onClearRecent = searchVm::clearRecentSearches,
+                                onBack = {
+                                    if (!navController.popBackStack()) {
+                                        navigateTop(FeedRoute)
+                                    }
+                                },
                                 onPlayVideo = playVideo,
                                 onPlayAudio = playAudio,
                                 onOpenChannel = openChannel,
@@ -513,7 +519,10 @@ private fun NovaPipeAppShell(
                                     libraryVm.addToWatchLater(v)
                                     scope.launch { snackbarHostState.showSnackbar("Saved to Watch Later") }
                                 },
-                                onShareVideo = onShareVideo
+                                onShareVideo = onShareVideo,
+                                onRetry = {
+                                    channelVm.loadChannel(route.channelId, route.channelName, route.channelAvatarUrl)
+                                }
                             )
                         }
                     }

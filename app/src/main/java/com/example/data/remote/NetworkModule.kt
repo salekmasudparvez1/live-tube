@@ -9,8 +9,10 @@ import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
 import okhttp3.Dns
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.TlsVersion
 import java.io.File
 import java.net.Inet4Address
@@ -29,6 +31,14 @@ class NetworkModule(
     private val context: Context,
     private val preferIpv4Provider: () -> Boolean
 ) {
+    companion object {
+        const val DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        const val YOUTUBE_CONSENT_COOKIE =
+            "CONSENT=YES+cb.20210328-17-p0.en+FX+417; SOCS=CAI"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    }
+
     val systemTlsProviderName: String = runCatching {
         Security.getProviders().firstOrNull {
             it.name.contains("OpenSSL", ignoreCase = true) ||
@@ -46,13 +56,13 @@ class NetworkModule(
     }
 
     private val httpCache: Cache by lazy {
-        Cache(File(context.cacheDir, "livetube_http_cache"), 16L * 1024L * 1024L)
+        Cache(File(context.cacheDir, "livetube_http_cache"), 24L * 1024L * 1024L)
     }
 
-    private val sharedConnectionPool = ConnectionPool(8, 5, TimeUnit.MINUTES)
+    private val sharedConnectionPool = ConnectionPool(10, 5, TimeUnit.MINUTES)
 
     val httpClient: OkHttpClient by lazy {
-        buildOkHttpClient(connectTimeoutSec = 7L, readTimeoutSec = 10L, useCache = true)
+        buildOkHttpClient(connectTimeoutSec = 8L, readTimeoutSec = 14L, useCache = true)
     }
 
     val downloadClient: OkHttpClient by lazy {
@@ -73,14 +83,15 @@ class NetworkModule(
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .addInterceptor { chain ->
-                val req = chain.request().newBuilder()
-                    .header(
-                        "User-Agent",
-                        "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; LiveTube) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                    )
-                    .header("Accept-Language", "en-US,en;q=0.9")
-                    .build()
-                chain.proceed(req)
+                val original = chain.request()
+                val reqBuilder = original.newBuilder()
+                if (original.header("User-Agent") == null) {
+                    reqBuilder.header("User-Agent", DESKTOP_USER_AGENT)
+                }
+                if (original.header("Accept-Language") == null) {
+                    reqBuilder.header("Accept-Language", "en-US,en;q=0.9")
+                }
+                chain.proceed(reqBuilder.build())
             }
 
         if (useCache) {
@@ -105,8 +116,32 @@ class NetworkModule(
         return builder.build()
     }
 
-    suspend fun fetchString(url: String): String = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(url).get().build()
+    suspend fun fetchString(
+        url: String,
+        headers: Map<String, String> = emptyMap()
+    ): String = withContext(Dispatchers.IO) {
+        val builder = Request.Builder().url(url).get()
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        val request = builder.build()
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("HTTP ${response.code} from ${request.url.host}")
+            }
+            response.body?.string() ?: throw IllegalStateException("Empty response body")
+        }
+    }
+
+    suspend fun postJson(
+        url: String,
+        jsonBody: String,
+        headers: Map<String, String> = emptyMap()
+    ): String = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
+            .url(url)
+            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Content-Type", "application/json")
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        val request = builder.build()
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IllegalStateException("HTTP ${response.code} from ${request.url.host}")

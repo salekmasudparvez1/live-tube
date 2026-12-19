@@ -13,6 +13,7 @@ import com.example.data.remote.NetworkModule
 import com.example.data.remote.PipedApiClient
 import com.example.data.remote.SponsorBlockClient
 import com.example.data.remote.YouTubeHtmlFallback
+import com.example.data.remote.YouTubeInnerTubeClient
 import com.example.data.remote.YouTubeRepository
 import com.example.player.PlayerController
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +43,7 @@ class AppContainer(private val application: Application) {
     val database: NovaPipeDatabase by lazy { NovaPipeDatabase.build(application) }
     val libraryRepository: LocalLibraryRepository by lazy { LocalLibraryRepository(database, preferences) }
 
+    private val innerTubeClient by lazy { YouTubeInnerTubeClient(networkModule) }
     private val pipedClient by lazy { PipedApiClient(networkModule) }
     private val htmlFallback by lazy { YouTubeHtmlFallback(networkModule) }
     private val sponsorBlockClient by lazy { SponsorBlockClient(networkModule) }
@@ -49,6 +51,7 @@ class AppContainer(private val application: Application) {
     val youtubeRepository: YouTubeRepository by lazy {
         YouTubeRepository(
             networkModule = networkModule,
+            innerTubeClient = innerTubeClient,
             pipedClient = pipedClient,
             htmlFallback = htmlFallback,
             sponsorBlockClient = sponsorBlockClient,

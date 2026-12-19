@@ -102,6 +102,16 @@ class PlayerController(
             val ctrl = _mediaController.value ?: return
             val dur = ctrl.duration.takeIf { it > 0L } ?: _state.value.durationMs
             _state.update { it.copy(durationMs = dur) }
+            if (playbackState == Player.STATE_ENDED) {
+                val nextVideo = _state.value.streamDetails?.relatedVideos?.firstOrNull()
+                if (nextVideo != null && _state.value.engineMode == PlayerEngineMode.EXOPLAYER_NATIVE) {
+                    scope.launch {
+                        if (preferences.current().autoPlayNext) {
+                            playVideo(nextVideo, audioOnly = _state.value.isAudioOnlyMode)
+                        }
+                    }
+                }
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -109,13 +119,14 @@ class PlayerController(
             if (current != null && _state.value.engineMode == PlayerEngineMode.EXOPLAYER_NATIVE) {
                 _state.update {
                     it.copy(
+                        isLoading = false,
                         engineMode = PlayerEngineMode.YOUTUBE_EMBED_FALLBACK,
                         selectedQualityLabel = "YouTube Live Embed",
                         errorMessage = null
                     )
                 }
             } else {
-                _state.update { it.copy(errorMessage = error.message ?: "Playback error") }
+                _state.update { it.copy(isLoading = false, errorMessage = error.message ?: "Playback error") }
             }
         }
     }

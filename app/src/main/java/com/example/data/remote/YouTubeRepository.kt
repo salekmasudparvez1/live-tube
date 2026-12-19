@@ -25,12 +25,27 @@ sealed interface DirectInputResolution {
 
 class YouTubeRepository(
     private val networkModule: NetworkModule,
+    private val innerTubeClient: YouTubeInnerTubeClient,
     private val pipedClient: PipedApiClient,
     private val htmlFallback: YouTubeHtmlFallback,
     private val sponsorBlockClient: SponsorBlockClient,
     private val preferences: AppPreferences
 ) {
     private val homeFeedCache = ConcurrentHashMap<HomeCategory, List<VideoItem>>()
+    private val suggestionCache = ConcurrentHashMap<String, List<String>>()
+
+    suspend fun fetchSearchSuggestions(query: String): List<String> {
+        val key = query.trim().lowercase()
+        if (key.isEmpty()) return emptyList()
+        suggestionCache[key]?.let { return it }
+        val results = withTimeoutOrNull(3_000L) {
+            runCatching { innerTubeClient.fetchSuggestions(query) }.getOrNull()
+        }.orEmpty()
+        if (results.isNotEmpty()) {
+            suggestionCache[key] = results
+        }
+        return results
+    }
 
     suspend fun fetchSubscriptionFeed(subscriptions: List<SubscriptionEntity>): List<VideoItem> =
         coroutineScope {
@@ -60,50 +75,63 @@ class YouTubeRepository(
             homeFeedCache[category]?.takeIf { it.isNotEmpty() }?.let { return it }
         }
 
-        val primary = preferences.current().apiInstanceUrl
-        val videos: List<VideoItem> = when (category) {
-            HomeCategory.TRENDING, HomeCategory.ALL -> {
-                val piped = withTimeoutOrNull(5_500L) {
-                    runCatching { pipedClient.fetchTrending("US", primary) }.getOrNull()
-                }
-                if (!piped.isNullOrEmpty()) {
-                    piped
-                } else {
-                    htmlFallback.searchYouTubeHtml(category.searchQuery, maxItems = 20)
-                        .filterIsInstance<SearchResultItem.VideoResult>()
-                        .map { it.video }
-                }
-            }
-            else -> {
-                val piped = withTimeoutOrNull(5_500L) {
-                    runCatching {
-                        pipedClient.search(
-                            query = category.searchQuery,
-                            typeFilter = SearchTypeFilter.VIDEOS,
-                            sortFilter = SearchSortFilter.RELEVANCE,
-                            primaryInstance = primary
-                        )
-                    }.getOrNull()
-                }
-                val fromPiped = piped
-                    ?.filterIsInstance<SearchResultItem.VideoResult>()
-                    ?.map { it.video }
-                    .orEmpty()
+        val query = if (category == HomeCategory.TRENDING) "trending videos today" else category.searchQuery
+        var lastError: Throwable? = null
 
-                if (fromPiped.isNotEmpty()) {
-                    fromPiped
-                } else {
-                    htmlFallback.searchYouTubeHtml(category.searchQuery, maxItems = 20)
-                        .filterIsInstance<SearchResultItem.VideoResult>()
-                        .map { it.video }
-                }
-            }
-        }.distinctBy { it.id }
-
-        if (videos.isNotEmpty()) {
-            homeFeedCache[category] = videos
+        // 1. Primary: YouTube InnerTube JSON API (fast, structured, no dead proxy reliance)
+        val innerTubeVideos = withTimeoutOrNull(6_500L) {
+            runCatching {
+                innerTubeClient.search(
+                    query = query,
+                    typeFilter = SearchTypeFilter.VIDEOS,
+                    sortFilter = SearchSortFilter.RELEVANCE,
+                    maxItems = 24
+                ).filterIsInstance<SearchResultItem.VideoResult>().map { it.video }
+            }.onFailure { lastError = it }.getOrNull()
         }
-        return videos
+        if (!innerTubeVideos.isNullOrEmpty()) {
+            val distinct = innerTubeVideos.distinctBy { it.id }
+            homeFeedCache[category] = distinct
+            return distinct
+        }
+
+        // 2. Fallback: YouTube Desktop HTML parser (with consent cookie)
+        val htmlVideos = withTimeoutOrNull(6_500L) {
+            runCatching {
+                htmlFallback.searchYouTubeHtml(query, maxItems = 22)
+                    .filterIsInstance<SearchResultItem.VideoResult>()
+                    .map { it.video }
+            }.onFailure { lastError = it }.getOrNull()
+        }
+        if (!htmlVideos.isNullOrEmpty()) {
+            val distinct = htmlVideos.distinctBy { it.id }
+            homeFeedCache[category] = distinct
+            return distinct
+        }
+
+        // 3. Last resort: Piped API instance
+        val primary = preferences.current().apiInstanceUrl
+        val pipedVideos = withTimeoutOrNull(5_500L) {
+            runCatching {
+                if (category == HomeCategory.TRENDING || category == HomeCategory.ALL) {
+                    pipedClient.fetchTrending("US", primary)
+                } else {
+                    pipedClient.search(
+                        query = category.searchQuery,
+                        typeFilter = SearchTypeFilter.VIDEOS,
+                        sortFilter = SearchSortFilter.RELEVANCE,
+                        primaryInstance = primary
+                    ).filterIsInstance<SearchResultItem.VideoResult>().map { it.video }
+                }
+            }.onFailure { lastError = it }.getOrNull()
+        }
+        if (!pipedVideos.isNullOrEmpty()) {
+            val distinct = pipedVideos.distinctBy { it.id }
+            homeFeedCache[category] = distinct
+            return distinct
+        }
+
+        throw lastError ?: IllegalStateException("Couldn't reach YouTube right now. Check your internet connection and tap Retry.")
     }
 
     suspend fun search(
@@ -111,40 +139,64 @@ class YouTubeRepository(
         typeFilter: SearchTypeFilter,
         sortFilter: SearchSortFilter
     ): List<SearchResultItem> {
-        val primary = preferences.current().apiInstanceUrl
-        val pipedResult = withTimeoutOrNull(6_000L) {
+        var lastError: Throwable? = null
+
+        // 1. Primary: YouTube InnerTube JSON API
+        val innerTubeResults = withTimeoutOrNull(7_000L) {
             runCatching {
-                pipedClient.search(query, typeFilter, sortFilter, primary)
-            }.getOrNull()
+                innerTubeClient.search(query, typeFilter, sortFilter, maxItems = 26)
+            }.onFailure { lastError = it }.getOrNull()
         }
-        if (!pipedResult.isNullOrEmpty()) {
-            return pipedResult.distinctBy { item ->
-                when (item) {
-                    is SearchResultItem.VideoResult -> "v:${item.video.id}"
-                    is SearchResultItem.ChannelResult -> "c:${item.id}"
-                    is SearchResultItem.PlaylistResult -> "p:${item.id}"
+        if (!innerTubeResults.isNullOrEmpty()) {
+            return dedupeSearchResults(innerTubeResults)
+        }
+
+        // 2. Fallback: YouTube Desktop HTML parser
+        val htmlResults = withTimeoutOrNull(7_000L) {
+            runCatching {
+                htmlFallback.searchYouTubeHtml(query, maxItems = 24)
+            }.onFailure { lastError = it }.getOrNull()
+        }
+        if (!htmlResults.isNullOrEmpty()) {
+            val filtered = when (typeFilter) {
+                SearchTypeFilter.ALL -> htmlResults
+                SearchTypeFilter.VIDEOS -> htmlResults.filterIsInstance<SearchResultItem.VideoResult>()
+                SearchTypeFilter.CHANNELS -> htmlResults.filterIsInstance<SearchResultItem.ChannelResult>()
+                SearchTypeFilter.PLAYLISTS -> htmlResults.filterIsInstance<SearchResultItem.PlaylistResult>()
+            }
+            val sorted = when (sortFilter) {
+                SearchSortFilter.VIEW_COUNT -> filtered.sortedByDescending {
+                    (it as? SearchResultItem.VideoResult)?.video?.viewsCount ?: -1L
                 }
+                else -> filtered
+            }
+            if (sorted.isNotEmpty()) {
+                return dedupeSearchResults(sorted)
             }
         }
 
-        val htmlResults = htmlFallback.searchYouTubeHtml(query, maxItems = 24)
-        val filtered = when (typeFilter) {
-            SearchTypeFilter.ALL -> htmlResults
-            SearchTypeFilter.VIDEOS -> htmlResults.filterIsInstance<SearchResultItem.VideoResult>()
-            SearchTypeFilter.CHANNELS -> htmlResults.filterIsInstance<SearchResultItem.ChannelResult>()
-            SearchTypeFilter.PLAYLISTS -> htmlResults.filterIsInstance<SearchResultItem.PlaylistResult>()
-        }.distinctBy { item ->
+        // 3. Last resort: Piped API instance
+        val primary = preferences.current().apiInstanceUrl
+        val pipedResult = withTimeoutOrNull(5_500L) {
+            runCatching {
+                pipedClient.search(query, typeFilter, sortFilter, primary)
+            }.onFailure { lastError = it }.getOrNull()
+        }
+        if (!pipedResult.isNullOrEmpty()) {
+            return dedupeSearchResults(pipedResult)
+        }
+
+        if (lastError != null) throw lastError!!
+        return emptyList()
+    }
+
+    private fun dedupeSearchResults(items: List<SearchResultItem>): List<SearchResultItem> {
+        return items.distinctBy { item ->
             when (item) {
                 is SearchResultItem.VideoResult -> "v:${item.video.id}"
                 is SearchResultItem.ChannelResult -> "c:${item.id}"
                 is SearchResultItem.PlaylistResult -> "p:${item.id}"
             }
-        }
-        return when (sortFilter) {
-            SearchSortFilter.VIEW_COUNT -> filtered.sortedByDescending {
-                (it as? SearchResultItem.VideoResult)?.video?.viewsCount ?: -1L
-            }
-            else -> filtered
         }
     }
 
@@ -179,41 +231,130 @@ class YouTubeRepository(
         return DirectInputResolution.NotAUrl
     }
 
-    suspend fun fetchStreamDetails(videoId: String, fallbackVideo: VideoItem? = null): StreamDetails {
+    /**
+     * Fetches playable streams + full metadata + Up Next related videos in parallel.
+     * Even when direct stream extraction fails (e.g. ciphered formats / dead Piped instance),
+     * the player still gets full title, description, views, channel avatar, subscribers,
+     * and related videos alongside YouTube Live Embed playback.
+     */
+    suspend fun fetchStreamDetails(videoId: String, fallbackVideo: VideoItem? = null): StreamDetails = coroutineScope {
         val primary = preferences.current().apiInstanceUrl
-        val pipedResult = withTimeoutOrNull(6_000L) {
-            runCatching { pipedClient.fetchStreams(videoId, primary) }.getOrNull()
+
+        val nextMetaDef = async {
+            withTimeoutOrNull(5_500L) {
+                runCatching { innerTubeClient.fetchNextMetadata(videoId) }.getOrNull()
+            }
         }
-        if (pipedResult != null) {
-            return pipedResult.copy(relatedVideos = pipedResult.relatedVideos.distinctBy { it.id })
+        val playerStreamsDef = async {
+            withTimeoutOrNull(5_500L) {
+                runCatching { innerTubeClient.fetchPlayerStreams(videoId) }.getOrNull()
+            }
+        }
+        val pipedDef = async {
+            withTimeoutOrNull(5_000L) {
+                runCatching { pipedClient.fetchStreams(videoId, primary) }.getOrNull()
+            }
         }
 
-        val meta = htmlFallback.fetchVideoOEmbedMetadata(videoId) ?: fallbackVideo
-        return StreamDetails(
+        val nextMeta = nextMetaDef.await()
+        val playerStreams = playerStreamsDef.await()
+        val piped = pipedDef.await()
+
+        val bestStreamSource = when {
+            playerStreams != null && (playerStreams.videoStreams.isNotEmpty() || !playerStreams.hlsUrl.isNullOrBlank()) -> playerStreams
+            piped != null && (piped.videoStreams.isNotEmpty() || !piped.hlsUrl.isNullOrBlank()) -> piped
+            else -> null
+        }
+
+        val fallbackOEmbed = if (nextMeta == null && bestStreamSource == null) {
+            htmlFallback.fetchVideoOEmbedMetadata(videoId)
+        } else null
+
+        val mergedRelated = (nextMeta?.relatedVideos.orEmpty() + piped?.relatedVideos.orEmpty())
+            .filter { it.id != videoId }
+            .distinctBy { it.id }
+
+        StreamDetails(
             videoId = videoId,
-            title = meta?.title ?: "YouTube Video",
-            description = "Playing via LiveTube YouTube Player.",
-            channelName = meta?.channelName ?: "YouTube",
-            channelId = meta?.channelId.orEmpty(),
-            channelAvatarUrl = meta?.channelAvatarUrl.orEmpty(),
-            durationSeconds = meta?.durationSeconds ?: 0L,
-            thumbnailUrl = meta?.thumbnailUrl ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
-            sourceInstance = "YouTube Live Embed"
+            title = nextMeta?.title?.takeIf { it.isNotBlank() }
+                ?: bestStreamSource?.title?.takeIf { it.isNotBlank() }
+                ?: fallbackOEmbed?.title
+                ?: fallbackVideo?.title
+                ?: "YouTube Video",
+            description = nextMeta?.description?.takeIf { it.isNotBlank() }
+                ?: bestStreamSource?.description?.takeIf { it.isNotBlank() }
+                ?: piped?.description
+                ?: "",
+            channelName = nextMeta?.channelName?.takeIf { it.isNotBlank() }
+                ?: bestStreamSource?.channelName?.takeIf { it.isNotBlank() }
+                ?: fallbackOEmbed?.channelName
+                ?: fallbackVideo?.channelName
+                ?: "YouTube",
+            channelId = nextMeta?.channelId?.takeIf { it.isNotBlank() }
+                ?: bestStreamSource?.channelId?.takeIf { it.isNotBlank() }
+                ?: fallbackOEmbed?.channelId
+                ?: fallbackVideo?.channelId
+                ?: "",
+            channelAvatarUrl = nextMeta?.channelAvatarUrl?.takeIf { it.isNotBlank() }
+                ?: piped?.channelAvatarUrl?.takeIf { it.isNotBlank() }
+                ?: fallbackVideo?.channelAvatarUrl
+                ?: "",
+            subscriberCount = nextMeta?.subscriberCount?.takeIf { it > 0L }
+                ?: piped?.subscriberCount
+                ?: -1L,
+            viewsCount = nextMeta?.viewsCount?.takeIf { it >= 0L }
+                ?: bestStreamSource?.viewsCount?.takeIf { it >= 0L }
+                ?: fallbackVideo?.viewsCount
+                ?: -1L,
+            likesCount = piped?.likesCount?.takeIf { it >= 0L } ?: -1L,
+            durationSeconds = bestStreamSource?.durationSeconds?.takeIf { it > 0L }
+                ?: piped?.durationSeconds?.takeIf { it > 0L }
+                ?: fallbackVideo?.durationSeconds
+                ?: 0L,
+            uploadDate = nextMeta?.uploadDate?.takeIf { it.isNotBlank() }
+                ?: piped?.uploadDate?.takeIf { it.isNotBlank() }
+                ?: fallbackVideo?.publishedText
+                ?: "",
+            thumbnailUrl = bestStreamSource?.thumbnailUrl?.takeIf { it.isNotBlank() }
+                ?: fallbackOEmbed?.thumbnailUrl
+                ?: fallbackVideo?.thumbnailUrl
+                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+            hlsUrl = bestStreamSource?.hlsUrl,
+            dashUrl = bestStreamSource?.dashUrl,
+            videoStreams = bestStreamSource?.videoStreams.orEmpty(),
+            audioStreams = bestStreamSource?.audioStreams.orEmpty(),
+            relatedVideos = mergedRelated,
+            sourceInstance = bestStreamSource?.sourceInstance ?: "YouTube Live Embed"
         )
     }
 
     suspend fun fetchChannel(channelId: String, fallbackName: String = "", fallbackAvatar: String = ""): ChannelInfo {
+        // 1. Primary: InnerTube /browse
+        val innerTubeChannel = withTimeoutOrNull(6_000L) {
+            runCatching { innerTubeClient.fetchChannel(channelId) }.getOrNull()
+        }
+        if (innerTubeChannel != null && innerTubeChannel.videos.isNotEmpty()) {
+            return innerTubeChannel
+        }
+
+        // 2. Fallback: HTML + RSS
+        val htmlInfo = withTimeoutOrNull(6_000L) {
+            runCatching { htmlFallback.resolveChannelFromUrlOrHandle(channelId) }.getOrNull()
+        }
+        if (htmlInfo != null && htmlInfo.videos.isNotEmpty()) {
+            return htmlInfo.copy(videos = htmlInfo.videos.distinctBy { it.id })
+        }
+
+        // 3. Fallback: Piped API
         val primary = preferences.current().apiInstanceUrl
-        val pipedResult = withTimeoutOrNull(5_500L) {
+        val pipedResult = withTimeoutOrNull(5_000L) {
             runCatching { pipedClient.fetchChannel(channelId, primary) }.getOrNull()
         }
         if (pipedResult != null && pipedResult.videos.isNotEmpty()) {
             return pipedResult.copy(videos = pipedResult.videos.distinctBy { it.id })
         }
 
-        val htmlInfo = runCatching { htmlFallback.resolveChannelFromUrlOrHandle(channelId) }.getOrNull()
-        if (htmlInfo != null) return htmlInfo.copy(videos = htmlInfo.videos.distinctBy { it.id })
-
+        // 4. RSS only fallback
         val rssXml = runCatching {
             networkModule.fetchString("https://www.youtube.com/feeds/videos.xml?channel_id=$channelId")
         }.getOrNull()
@@ -224,8 +365,13 @@ class YouTubeRepository(
         }
         return ChannelInfo(
             id = channelId,
-            name = rssVideos.firstOrNull()?.channelName ?: fallbackName.ifBlank { "YouTube Channel" },
-            avatarUrl = fallbackAvatar,
+            name = innerTubeChannel?.name ?: htmlInfo?.name
+                ?: rssVideos.firstOrNull()?.channelName
+                ?: fallbackName.ifBlank { "YouTube Channel" },
+            avatarUrl = innerTubeChannel?.avatarUrl?.ifBlank { fallbackAvatar } ?: fallbackAvatar,
+            bannerUrl = innerTubeChannel?.bannerUrl.orEmpty(),
+            description = innerTubeChannel?.description ?: htmlInfo?.description.orEmpty(),
+            subscriberCount = innerTubeChannel?.subscriberCount ?: -1L,
             videos = rssVideos
         )
     }

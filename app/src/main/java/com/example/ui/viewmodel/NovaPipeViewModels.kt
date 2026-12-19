@@ -161,8 +161,11 @@ data class SearchUiState(
     val typeFilter: SearchTypeFilter = SearchTypeFilter.ALL,
     val sortFilter: SearchSortFilter = SearchSortFilter.RELEVANCE,
     val results: List<SearchResultItem> = emptyList(),
+    val suggestions: List<String> = emptyList(),
+    val isLoadingSuggestions: Boolean = false,
     val isSearching: Boolean = false,
     val hasSearched: Boolean = false,
+    val isEditingQuery: Boolean = true,
     val errorMessage: String? = null
 )
 
@@ -177,8 +180,42 @@ class SearchViewModel(
     val recentSearches: StateFlow<List<SearchHistoryEntity>> = libraryRepository.recentSearches
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private var suggestionJob: kotlinx.coroutines.Job? = null
+
     fun updateQuery(query: String) {
-        _uiState.update { it.copy(query = query) }
+        _uiState.update {
+            it.copy(
+                query = query,
+                isEditingQuery = true,
+                errorMessage = null
+            )
+        }
+        suggestionJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            _uiState.update { it.copy(suggestions = emptyList(), isLoadingSuggestions = false) }
+            return
+        }
+        suggestionJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingSuggestions = true) }
+            kotlinx.coroutines.delay(180L)
+            val fetched = runCatching { youtubeRepository.fetchSearchSuggestions(trimmed) }.getOrDefault(emptyList())
+            _uiState.update {
+                if (it.query.trim() == trimmed) {
+                    it.copy(suggestions = fetched, isLoadingSuggestions = false)
+                } else {
+                    it
+                }
+            }
+        }
+    }
+
+    fun startEditingQuery() {
+        _uiState.update { it.copy(isEditingQuery = true) }
+        val trimmed = _uiState.value.query.trim()
+        if (trimmed.isNotEmpty() && _uiState.value.suggestions.isEmpty()) {
+            updateQuery(trimmed)
+        }
     }
 
     fun setTypeFilter(filter: SearchTypeFilter) {
@@ -202,7 +239,14 @@ class SearchViewModel(
     ) {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return
-        _uiState.update { it.copy(query = trimmed) }
+        suggestionJob?.cancel()
+        _uiState.update {
+            it.copy(
+                query = trimmed,
+                isEditingQuery = false,
+                isLoadingSuggestions = false
+            )
+        }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSearching = true, errorMessage = null) }
@@ -230,7 +274,7 @@ class SearchViewModel(
         val q = _uiState.value.query.trim()
         if (q.isEmpty()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isSearching = true, errorMessage = null) }
+            _uiState.update { it.copy(isSearching = true, isEditingQuery = false, errorMessage = null) }
             performSearchInternal(q)
         }
     }
@@ -245,6 +289,7 @@ class SearchViewModel(
                     results = items,
                     isSearching = false,
                     hasSearched = true,
+                    isEditingQuery = false,
                     errorMessage = null
                 )
             }
@@ -253,7 +298,8 @@ class SearchViewModel(
                 it.copy(
                     isSearching = false,
                     hasSearched = true,
-                    errorMessage = err.message ?: "Search failed. Check your connection or API instance."
+                    isEditingQuery = false,
+                    errorMessage = err.message ?: "Search failed. Check your connection and tap Retry."
                 )
             }
         }

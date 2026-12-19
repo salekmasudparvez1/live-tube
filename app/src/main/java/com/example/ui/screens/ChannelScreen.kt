@@ -58,6 +58,7 @@ fun ChannelScreen(
     onPlayAudio: (VideoItem) -> Unit,
     onWatchLater: (VideoItem) -> Unit,
     onShareVideo: (VideoItem) -> Unit,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -82,7 +83,7 @@ fun ChannelScreen(
 
         if (uiState.isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
         } else if (uiState.errorMessage != null && uiState.channel == null) {
             Box(
@@ -91,23 +92,33 @@ fun ChannelScreen(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = uiState.errorMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = uiState.errorMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    if (onRetry != null) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Button(onClick = onRetry) {
+                            Text("Retry")
+                        }
+                    }
+                }
             }
         } else {
             val channel = uiState.channel ?: return@Column
+            val uniqueVideos = channel.videos.distinctBy { it.id }
             LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 item {
                     Surface(
                         shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.padding(horizontal = 12.dp)
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (channel.bannerUrl.isNotBlank()) {
@@ -117,7 +128,7 @@ fun ChannelScreen(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(100.dp)
+                                        .height(104.dp)
                                 )
                             }
                             Row(
@@ -130,7 +141,7 @@ fun ChannelScreen(
                                     avatarUrl = channel.avatarUrl,
                                     channelName = channel.name,
                                     modifier = Modifier
-                                        .size(60.dp)
+                                        .size(64.dp)
                                         .clip(CircleShape)
                                 )
                                 Spacer(modifier = Modifier.width(14.dp))
@@ -143,7 +154,10 @@ fun ChannelScreen(
                                         if (channel.subscriberCount > 0) {
                                             add("${formatCompactNumber(channel.subscriberCount)} subscribers")
                                         }
-                                        add("Local RSS Sync")
+                                        if (uniqueVideos.isNotEmpty()) {
+                                            add("${uniqueVideos.size} videos")
+                                        }
+                                        add("Local RSS")
                                     }.joinToString(" • ")
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
@@ -180,8 +194,12 @@ fun ChannelScreen(
                                         contentColor = MaterialTheme.colorScheme.onSurface
                                     )
                                 } else {
-                                    ButtonDefaults.buttonColors()
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.onBackground,
+                                        contentColor = MaterialTheme.colorScheme.background
+                                    )
                                 },
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 12.dp)
@@ -189,13 +207,12 @@ fun ChannelScreen(
                             ) {
                                 Icon(Icons.Default.Subscriptions, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(if (isSubscribed) "Subscribed Locally" else "Subscribe (No Login)")
+                                Text(if (isSubscribed) "Subscribed" else "Subscribe")
                             }
                         }
                     }
                 }
 
-                val uniqueVideos = channel.videos.distinctBy { it.id }
                 items(uniqueVideos, key = { it.id }) { video ->
                     VideoCard(
                         video = video,

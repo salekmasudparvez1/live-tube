@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -53,8 +61,94 @@ import com.example.data.remote.formatCompactNumber
 import com.example.data.remote.formatDuration
 
 /**
+ * Shared shimmer brush for YouTube-style skeleton loading placeholders.
+ */
+@Composable
+fun rememberShimmerBrush(): Brush {
+    val base = MaterialTheme.colorScheme.surfaceContainerHigh
+    val highlight = MaterialTheme.colorScheme.surfaceContainerHighest
+    val transition = rememberInfiniteTransition(label = "shimmer")
+    val translate by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1200f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmer_x"
+    )
+    return Brush.linearGradient(
+        colors = listOf(base, highlight, base),
+        start = Offset(translate - 300f, 0f),
+        end = Offset(translate, 240f)
+    )
+}
+
+/**
+ * Skeleton placeholder matching VideoCard proportions.
+ */
+@Composable
+fun VideoCardSkeleton(
+    edgeToEdge: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val brush = rememberShimmerBrush()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (edgeToEdge) Modifier else Modifier.clip(MaterialTheme.shapes.medium))
+                .aspectRatio(16f / 9f)
+                .background(brush)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = if (edgeToEdge) 12.dp else 4.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = 16.dp
+                ),
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(brush)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(brush)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.58f)
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(brush)
+                )
+            }
+        }
+    }
+}
+
+/**
  * Authentic live YouTube mobile feed card: full-bleed 16:9 thumbnail, crisp LIVE/duration badge,
- * 36dp circular channel avatar, 2-line title, compact metadata line, and 3-dot overflow menu.
+ * 38dp circular channel avatar, 2-line title, compact metadata line, and 3-dot overflow menu.
  */
 @Composable
 fun VideoCard(
@@ -81,7 +175,7 @@ fun VideoCard(
                 .fillMaxWidth()
                 .then(if (edgeToEdge) Modifier else Modifier.clip(MaterialTheme.shapes.medium))
                 .aspectRatio(16f / 9f)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
         ) {
             AsyncImage(
                 model = video.thumbnailUrl,
@@ -97,7 +191,7 @@ fun VideoCard(
             }
             if (badgeText.isNotEmpty()) {
                 Surface(
-                    color = if (video.isLive) Color(0xCCFF0033) else Color.Black.copy(alpha = 0.84f),
+                    color = if (video.isLive) Color(0xE0FF0033) else Color.Black.copy(alpha = 0.82f),
                     shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -215,6 +309,135 @@ fun VideoCard(
     }
 }
 
+/**
+ * Compact horizontal video card for Up Next lists inside the player.
+ */
+@Composable
+fun CompactVideoRowCard(
+    video: VideoItem,
+    onPlay: (VideoItem) -> Unit,
+    onPlayAudio: (VideoItem) -> Unit,
+    onWatchLater: (VideoItem) -> Unit,
+    onShare: (VideoItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable { onPlay(video) }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .width(152.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        ) {
+            AsyncImage(
+                model = video.thumbnailUrl,
+                contentDescription = video.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            val badgeText = when {
+                video.isLive -> "LIVE"
+                video.durationSeconds > 0L -> formatDuration(video.durationSeconds)
+                else -> ""
+            }
+            if (badgeText.isNotEmpty()) {
+                Surface(
+                    color = if (video.isLive) Color(0xE0FF0033) else Color.Black.copy(alpha = 0.82f),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(5.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = video.title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = video.channelName,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val stats = buildList {
+                if (video.viewsCount >= 0) add("${formatCompactNumber(video.viewsCount)} views")
+                if (video.publishedText.isNotBlank()) add(video.publishedText)
+            }.joinToString(" • ")
+            if (stats.isNotBlank()) {
+                Text(
+                    text = stats,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Box {
+            IconButton(onClick = { menuExpanded = true }) {
+                Icon(
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = "More actions",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Play Background Audio") },
+                    leadingIcon = { Icon(Icons.Default.Headphones, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onPlayAudio(video)
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Save to Watch Later") },
+                    leadingIcon = { Icon(Icons.Default.WatchLater, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onWatchLater(video)
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Share Link") },
+                    leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onShare(video)
+                    }
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun ChannelAvatar(
     avatarUrl: String,
@@ -226,7 +449,7 @@ fun ChannelAvatar(
             model = avatarUrl,
             contentDescription = channelName,
             contentScale = ContentScale.Crop,
-            modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
+            modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
         )
     } else {
         Box(
@@ -346,7 +569,7 @@ fun PlaylistResultCard(
                     .width(120.dp)
                     .aspectRatio(16f / 9f)
                     .clip(MaterialTheme.shapes.small)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
                 AsyncImage(
                     model = playlist.thumbnailUrl,

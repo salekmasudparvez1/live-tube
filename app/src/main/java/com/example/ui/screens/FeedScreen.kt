@@ -69,8 +69,10 @@ import com.example.data.local.SubscriptionEntity
 import com.example.data.model.ChannelInfo
 import com.example.data.model.HomeCategory
 import com.example.data.model.VideoItem
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import com.example.ui.components.ChannelAvatar
 import com.example.ui.components.VideoCard
+import com.example.ui.components.VideoCardSkeleton
 import com.example.ui.viewmodel.FeedUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -161,47 +163,69 @@ fun HomeScreen(
             }
         }
 
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val isTablet = maxWidth >= 680.dp
-            val columns = if (isTablet) 2 else 1
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
-                contentPadding = if (isTablet) PaddingValues(16.dp) else PaddingValues(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 0.dp),
-                verticalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 2.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                if (videos.isEmpty() && !uiState.isLoadingHome) {
-                    item(span = { GridItemSpan(columns) }) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(32.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "Couldn't reach feed right now.",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Button(onClick = onRefresh) {
-                                    Text("Retry Feed")
+        PullToRefreshBox(
+            isRefreshing = uiState.isLoadingHome && videos.isNotEmpty(),
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isTablet = maxWidth >= 680.dp
+                val columns = if (isTablet) 2 else 1
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    contentPadding = if (isTablet) PaddingValues(16.dp) else PaddingValues(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 2.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (videos.isEmpty() && uiState.isLoadingHome) {
+                        items(4) {
+                            VideoCardSkeleton(edgeToEdge = !isTablet)
+                        }
+                    } else if (videos.isEmpty() && !uiState.isLoadingHome) {
+                        item(span = { GridItemSpan(columns) }) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "Couldn't load feed right now",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Check your internet connection and tap Retry.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    Button(onClick = onRefresh) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Retry Feed")
+                                    }
                                 }
                             }
                         }
-                    }
-                } else {
-                    items(videos, key = { "home_${uiState.selectedCategory.name}_${it.id}" }) { video ->
-                        VideoCard(
-                            video = video,
-                            onPlay = onPlayVideo,
-                            onPlayAudio = onPlayAudio,
-                            onOpenChannel = onOpenChannel,
-                            onWatchLater = onWatchLater,
-                            onShare = onShareVideo,
-                            edgeToEdge = !isTablet
-                        )
+                    } else {
+                        items(videos, key = { "home_${uiState.selectedCategory.name}_${it.id}" }) { video ->
+                            VideoCard(
+                                video = video,
+                                onPlay = onPlayVideo,
+                                onPlayAudio = onPlayAudio,
+                                onOpenChannel = onOpenChannel,
+                                onWatchLater = onWatchLater,
+                                onShare = onShareVideo,
+                                edgeToEdge = !isTablet
+                            )
+                        }
                     }
                 }
             }
@@ -372,26 +396,38 @@ fun SubscriptionsScreen(
                 }
             }
 
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val isTablet = maxWidth >= 680.dp
-                val columns = if (isTablet) 2 else 1
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    contentPadding = if (isTablet) PaddingValues(16.dp) else PaddingValues(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 0.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 2.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(videos, key = { "sub_${it.id}" }) { video ->
-                        VideoCard(
-                            video = video,
-                            onPlay = onPlayVideo,
-                            onPlayAudio = onPlayAudio,
-                            onOpenChannel = onOpenChannel,
-                            onWatchLater = onWatchLater,
-                            onShare = onShareVideo,
-                            edgeToEdge = !isTablet
-                        )
+            PullToRefreshBox(
+                isRefreshing = uiState.isLoadingSubscriptions && videos.isNotEmpty(),
+                onRefresh = onRefresh,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val isTablet = maxWidth >= 680.dp
+                    val columns = if (isTablet) 2 else 1
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        contentPadding = if (isTablet) PaddingValues(16.dp) else PaddingValues(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 0.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isTablet) 14.dp else 2.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        if (videos.isEmpty() && uiState.isLoadingSubscriptions) {
+                            items(3) {
+                                VideoCardSkeleton(edgeToEdge = !isTablet)
+                            }
+                        } else {
+                            items(videos, key = { "sub_${it.id}" }) { video ->
+                                VideoCard(
+                                    video = video,
+                                    onPlay = onPlayVideo,
+                                    onPlayAudio = onPlayAudio,
+                                    onOpenChannel = onOpenChannel,
+                                    onWatchLater = onWatchLater,
+                                    onShare = onShareVideo,
+                                    edgeToEdge = !isTablet
+                                )
+                            }
+                        }
                     }
                 }
             }

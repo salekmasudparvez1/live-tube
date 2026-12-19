@@ -289,6 +289,13 @@ fun SettingsScreen(
                             checked = settings.backgroundPlayEnabled,
                             onCheckedChange = viewModel::setBackgroundPlayEnabled
                         )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SettingSwitchRow(
+                            title = "Auto-Play Next Video",
+                            subtitle = "Automatically start the top Up Next video when playback finishes.",
+                            checked = settings.autoPlayNext,
+                            onCheckedChange = viewModel::setAutoPlayNext
+                        )
                     }
                 }
             }
@@ -332,10 +339,10 @@ fun SettingsScreen(
                     shape = MaterialTheme.shapes.large
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text("Streaming API Instance", style = MaterialTheme.typography.titleLarge)
+                        Text("Streaming API & Fallback Instance", style = MaterialTheme.typography.titleLarge)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Active: ${settings.apiInstanceUrl}",
+                            text = "Primary: YouTube InnerTube (direct) • Backup: ${settings.apiInstanceUrl}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
