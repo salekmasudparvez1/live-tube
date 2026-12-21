@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   Clock,
   Download,
@@ -95,6 +97,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState('');
+  const [downloadFilter, setDownloadFilter] = useState<'all' | 'video' | 'audio'>('all');
 
   const selectedPlaylist = playlists.find((p) => p.id === selectedPlaylistId) || null;
   const selectedItems = selectedPlaylistId
@@ -323,237 +326,304 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         )
       )}
 
-      {tab === 'downloads' && (
-        <div className="space-y-5">
-          {/* Device Offline Storage Overview Card */}
-          <div className="rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] p-4 sm:p-5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-[var(--lt-primary)]/12 text-[var(--lt-primary)] flex items-center justify-center shrink-0">
-                  <HardDrive className="w-5 h-5" />
+      {tab === 'downloads' && (() => {
+        const filteredDownloads = downloads.filter((d) => {
+          if (downloadFilter === 'video') return !d.isAudioOnly;
+          if (downloadFilter === 'audio') return d.isAudioOnly;
+          return true;
+        });
+        const videoCount = downloads.filter((d) => !d.isAudioOnly).length;
+        const audioCount = downloads.filter((d) => d.isAudioOnly).length;
+        const usedPct =
+          storageInfo && storageInfo.quotaBytes > 0
+            ? Math.min(100, Math.max(storageInfo.offlineBytes > 0 ? 1.5 : 0, (storageInfo.offlineBytes / storageInfo.quotaBytes) * 100))
+            : 0;
+
+        return (
+          <div className="space-y-5">
+            {/* YouTube-style Offline Storage Header */}
+            <div className="rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] p-4 sm:p-5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-11 h-11 rounded-full bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)] flex items-center justify-center shrink-0">
+                    <HardDrive className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[15px] font-bold text-[var(--lt-on-bg)]">
+                      Downloads
+                    </div>
+                    <div className="text-xs text-[var(--lt-on-surface-var)] tabular-nums mt-0.5">
+                      {storageInfo
+                        ? `${storageInfo.offlineCount} saved ${storageInfo.offlineCount === 1 ? 'item' : 'items'} · ${formatBytes(storageInfo.offlineBytes) || '0 KB'} used${
+                            storageInfo.quotaBytes > 0 ? ` of ${formatBytes(storageInfo.quotaBytes)}` : ''
+                          }`
+                        : 'Saved locally in your browser for offline playback'}
+                    </div>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-[var(--lt-on-bg)]">
-                    Device Offline Storage
-                  </div>
-                  <div className="text-xs text-[var(--lt-on-surface-var)] tabular-nums">
-                    {storageInfo
-                      ? `${storageInfo.offlineCount} saved ${storageInfo.offlineCount === 1 ? 'item' : 'items'} · ${formatBytes(storageInfo.offlineBytes) || '0 KB'} offline${
-                          storageInfo.quotaBytes > 0 ? ` of ${formatBytes(storageInfo.quotaBytes)} available` : ''
-                        }`
-                      : 'Stored privately in browser IndexedDB for airplane-mode playback'}
-                  </div>
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/12 text-emerald-500 text-[11px] font-semibold whitespace-nowrap self-start sm:self-auto">
+                  <WifiOff className="w-3.5 h-3.5" />
+                  <span>Available offline</span>
                 </div>
               </div>
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/12 text-emerald-400 text-[11px] font-semibold whitespace-nowrap self-start sm:self-auto">
-                <WifiOff className="w-3.5 h-3.5" />
-                <span>Offline Ready</span>
-              </div>
+              {storageInfo && storageInfo.quotaBytes > 0 && (
+                <div className="mt-4 h-1.5 w-full rounded-full bg-[var(--lt-surface-high)] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[var(--lt-tertiary)] transition-all duration-300"
+                    style={{ width: `${usedPct}%` }}
+                  />
+                </div>
+              )}
             </div>
-            {storageInfo && storageInfo.quotaBytes > 0 && (
-              <div className="mt-3.5 h-1.5 w-full rounded-full bg-[var(--lt-surface-high)] overflow-hidden">
-                <div
-                  className="h-full bg-[var(--lt-primary)] transition-all duration-300"
-                  style={{
-                    width: `${Math.min(100, Math.max(storageInfo.offlineBytes > 0 ? 1.5 : 0, (storageInfo.offlineBytes / storageInfo.quotaBytes) * 100))}%`
-                  }}
-                />
+
+            {/* Filter Chips */}
+            {downloads.length > 0 && (
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                {([
+                  { id: 'all', label: `All (${downloads.length})` },
+                  { id: 'video', label: `Videos (${videoCount})` },
+                  { id: 'audio', label: `Audio (${audioCount})` }
+                ] as const).map((chip) => {
+                  const active = downloadFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setDownloadFilter(chip.id)}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                        active
+                          ? 'bg-[var(--lt-on-bg)] text-[var(--lt-bg)]'
+                          : 'bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-highest)]'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {filteredDownloads.length === 0 ? (
+              <EmptyState
+                message={
+                  downloads.length === 0
+                    ? 'Videos and audio you download appear here. Open any video, tap Download, and pick a quality to watch offline.'
+                    : `No ${downloadFilter === 'video' ? 'video' : 'audio'} downloads yet.`
+                }
+              />
+            ) : (
+              <div className="space-y-2.5">
+                {filteredDownloads.map((dl) => {
+                  const isDownloading = dl.status === 'DOWNLOADING' || dl.status === 'QUEUED';
+                  const isCompletedOffline = dl.status === 'COMPLETED' && Boolean(dl.storedOffline);
+                  const isFailed = dl.status === 'FAILED' || dl.status === 'CANCELLED';
+                  const pct =
+                    dl.totalBytes > 0
+                      ? Math.min(100, Math.round((dl.downloadedBytes / dl.totalBytes) * 100))
+                      : 0;
+
+                  const triggerPlay = () => {
+                    if (isDownloading) return;
+                    if (onPlayDownload) {
+                      onPlayDownload(dl);
+                      return;
+                    }
+                    const v: VideoItem = {
+                      id: dl.videoId,
+                      title: dl.title,
+                      channelName: dl.channelName,
+                      channelId: dl.channelId || '',
+                      thumbnailUrl: dl.thumbnailUrl,
+                      durationSeconds: dl.durationSeconds || 0,
+                      viewsCount: -1,
+                      publishedText: ''
+                    };
+                    if (dl.isAudioOnly) onPlayAudio(v);
+                    else onPlayVideo(v);
+                  };
+
+                  return (
+                    <div
+                      key={dl.id}
+                      className="flex flex-col sm:flex-row sm:items-center gap-3.5 p-3 rounded-2xl bg-[var(--lt-surface)] hover:bg-[var(--lt-surface-high)]/70 border border-[var(--lt-outline-var)] transition-colors"
+                    >
+                      {/* Thumbnail */}
+                      <div
+                        onClick={triggerPlay}
+                        className={`relative w-full sm:w-44 aspect-video rounded-xl overflow-hidden bg-[var(--lt-surface-high)] shrink-0 ${
+                          isDownloading ? 'opacity-90' : 'cursor-pointer group'
+                        }`}
+                      >
+                        <img
+                          src={dl.thumbnailUrl}
+                          alt={dl.title}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                        />
+                        {isDownloading && (
+                          <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                            <div className="w-10 h-10 rounded-full bg-black/75 text-white flex items-center justify-center">
+                              <Loader2 className="w-5 h-5 animate-spin text-[var(--lt-tertiary)]" />
+                            </div>
+                          </div>
+                        )}
+                        {!isDownloading && (
+                          <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 flex items-center justify-center transition-colors">
+                            <div className="w-10 h-10 rounded-full bg-black/75 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-lg">
+                              {dl.isAudioOnly ? (
+                                <Headphones className="w-4 h-4" />
+                              ) : (
+                                <Play className="w-4 h-4 ml-0.5 fill-current" />
+                              )}
+                            </div>
+                          </div>
+                        )}
+                        {isCompletedOffline && (
+                          <span
+                            title="Saved offline"
+                            className="absolute top-2 left-2 w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow"
+                          >
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          </span>
+                        )}
+                        {dl.durationSeconds && dl.durationSeconds > 0 ? (
+                          <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/85 text-[10px] font-mono-num font-semibold text-white">
+                            {formatDuration(dl.durationSeconds)}
+                          </span>
+                        ) : null}
+                        {isDownloading && (
+                          <div className="absolute bottom-0 inset-x-0 h-1 bg-white/25">
+                            <div
+                              className="h-full bg-[var(--lt-tertiary)] transition-[width] duration-150"
+                              style={{ width: `${Math.max(5, pct)}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Metadata */}
+                      <div className="flex-1 min-w-0">
+                        <button
+                          type="button"
+                          onClick={triggerPlay}
+                          className="text-left text-[15px] font-semibold text-[var(--lt-on-bg)] line-clamp-2 leading-snug hover:opacity-85"
+                        >
+                          {dl.title}
+                        </button>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--lt-on-surface-var)] tabular-nums">
+                          <span className="truncate max-w-[200px]">{dl.channelName}</span>
+                          <span>·</span>
+                          <span>{dl.formatLabel}</span>
+                          {!isDownloading && dl.totalBytes > 0 && (
+                            <>
+                              <span>·</span>
+                              <span>{formatBytes(dl.totalBytes)}</span>
+                            </>
+                          )}
+                        </div>
+
+                        {isCompletedOffline && (
+                          <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-500">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Downloaded offline</span>
+                          </div>
+                        )}
+
+                        {isDownloading && (
+                          <div className="mt-2 space-y-1">
+                            <div className="flex items-center justify-between text-[11px] font-medium text-[var(--lt-tertiary)] tabular-nums">
+                              <span>
+                                {dl.downloadedBytes > 0
+                                  ? `Downloading · ${formatBytes(dl.downloadedBytes)}${
+                                      dl.totalBytes > 0 ? ` / ${formatBytes(dl.totalBytes)}` : ''
+                                    }`
+                                  : 'Starting download…'}
+                              </span>
+                              {dl.totalBytes > 0 && <span>{pct}%</span>}
+                            </div>
+                            <div className="h-1.5 w-full rounded-full bg-[var(--lt-surface-high)] overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-[var(--lt-tertiary)] transition-[width] duration-150"
+                                style={{ width: `${Math.max(5, pct)}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {isFailed && (
+                          <div className="mt-1.5 flex items-start gap-1.5 text-[11px] text-[var(--lt-error)] leading-snug">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span className="line-clamp-2">
+                              {dl.errorMessage || 'Download failed'}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Actions */}
+                      <div className="flex items-center gap-2 shrink-0 justify-end">
+                        {isDownloading && onCancelDownload ? (
+                          <button
+                            type="button"
+                            onClick={() => onCancelDownload(dl.id)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)]"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Cancel</span>
+                          </button>
+                        ) : (
+                          <>
+                            {isCompletedOffline && (
+                              <button
+                                type="button"
+                                onClick={triggerPlay}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--lt-on-bg)] text-[var(--lt-bg)] text-xs font-semibold hover:opacity-90"
+                              >
+                                {dl.isAudioOnly ? <Headphones className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+                                <span>Play</span>
+                              </button>
+                            )}
+                            {(isFailed || (!dl.storedOffline && dl.streamUrl)) && onRetryDownload && (
+                              <button
+                                type="button"
+                                onClick={() => onRetryDownload(dl)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[var(--lt-on-bg)] text-[var(--lt-bg)] text-xs font-semibold hover:opacity-90"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>{isFailed ? 'Retry' : 'Save offline'}</span>
+                              </button>
+                            )}
+                            {onExportOfflineFile && (
+                              <button
+                                type="button"
+                                onClick={() => onExportOfflineFile(dl)}
+                                title="Save file to device"
+                                aria-label="Save file to device"
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)]"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span className="hidden md:inline">Device</span>
+                              </button>
+                            )}
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onDeleteDownload(dl.id)}
+                          aria-label="Delete download"
+                          className="p-2 rounded-full text-[var(--lt-on-surface-var)] hover:text-[var(--lt-error)] hover:bg-[var(--lt-surface-high)]"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
-
-          {downloads.length === 0 ? (
-            <EmptyState message="No offline downloads yet. Open any video, tap Download, and pick Video or Audio to store it on this device for offline playback." />
-          ) : (
-            <div className="space-y-3">
-              {downloads.map((dl) => {
-                const isDownloading = dl.status === 'DOWNLOADING' || dl.status === 'QUEUED';
-                const isCompletedOffline = dl.status === 'COMPLETED' && Boolean(dl.storedOffline);
-                const isFailed = dl.status === 'FAILED' || dl.status === 'CANCELLED';
-                const pct =
-                  dl.totalBytes > 0
-                    ? Math.min(100, Math.round((dl.downloadedBytes / dl.totalBytes) * 100))
-                    : 0;
-
-                const triggerPlay = () => {
-                  if (isDownloading) return;
-                  if (onPlayDownload) {
-                    onPlayDownload(dl);
-                    return;
-                  }
-                  const v: VideoItem = {
-                    id: dl.videoId,
-                    title: dl.title,
-                    channelName: dl.channelName,
-                    channelId: dl.channelId || '',
-                    thumbnailUrl: dl.thumbnailUrl,
-                    durationSeconds: dl.durationSeconds || 0,
-                    viewsCount: -1,
-                    publishedText: ''
-                  };
-                  if (dl.isAudioOnly) onPlayAudio(v);
-                  else onPlayVideo(v);
-                };
-
-                return (
-                  <div
-                    key={dl.id}
-                    className="flex flex-col sm:flex-row sm:items-center gap-3.5 p-3.5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] hover:border-[var(--lt-outline)] transition-colors"
-                  >
-                    <div
-                      onClick={triggerPlay}
-                      className={`relative w-full sm:w-40 aspect-video rounded-xl overflow-hidden bg-[var(--lt-surface-high)] shrink-0 ${
-                        isDownloading ? 'opacity-85' : 'cursor-pointer group'
-                      }`}
-                    >
-                      <img
-                        src={dl.thumbnailUrl}
-                        alt={dl.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                      />
-                      <div className="absolute inset-0 bg-black/35 flex items-center justify-center">
-                        <div className="w-10 h-10 rounded-full bg-black/75 text-white flex items-center justify-center shadow-lg">
-                          {isDownloading ? (
-                            <Loader2 className="w-5 h-5 animate-spin text-[var(--lt-primary)]" />
-                          ) : dl.isAudioOnly ? (
-                            <Headphones className="w-4 h-4" />
-                          ) : (
-                            <Play className="w-4 h-4 ml-0.5" />
-                          )}
-                        </div>
-                      </div>
-                      {dl.durationSeconds && dl.durationSeconds > 0 ? (
-                        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono-num font-semibold text-white">
-                          {formatDuration(dl.durationSeconds)}
-                        </span>
-                      ) : null}
-                      {isDownloading && (
-                        <div className="absolute bottom-0 inset-x-0 h-1 bg-white/25">
-                          <div
-                            className="h-full bg-[var(--lt-primary)] transition-[width] duration-150"
-                            style={{ width: `${Math.max(4, pct)}%` }}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex-1 min-w-0">
-                      <button
-                        type="button"
-                        onClick={triggerPlay}
-                        className="text-left text-sm font-semibold text-[var(--lt-on-bg)] line-clamp-2 hover:underline"
-                      >
-                        {dl.title}
-                      </button>
-                      <div className="mt-0.5 text-xs text-[var(--lt-on-surface-var)] truncate">
-                        {dl.channelName}
-                      </div>
-
-                      <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] font-medium tabular-nums">
-                        <span className="px-2 py-0.5 rounded-md bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]">
-                          {dl.formatLabel}
-                        </span>
-                        {isCompletedOffline && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400">
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>Offline{dl.engine === 'yt-dlp' ? ' · yt-dlp' : ''}</span>
-                          </span>
-                        )}
-                        {isDownloading && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--lt-primary)]/15 text-[var(--lt-primary)]">
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                            <span>
-                              {dl.downloadedBytes > 0
-                                ? `${formatBytes(dl.downloadedBytes)}${dl.totalBytes > 0 ? ` / ${formatBytes(dl.totalBytes)} (${pct}%)` : ''}`
-                                : 'Starting…'}
-                            </span>
-                          </span>
-                        )}
-                        {isFailed && (
-                          <span className="text-[var(--lt-error)] truncate max-w-[240px]">
-                            {dl.errorMessage || 'Download failed'}
-                          </span>
-                        )}
-                        {!isDownloading && dl.totalBytes > 0 && (
-                          <span className="text-[var(--lt-on-surface-var)]">
-                            {formatBytes(dl.totalBytes)}
-                          </span>
-                        )}
-                      </div>
-
-                      {isDownloading && (
-                        <div className="mt-2 h-1.5 w-full rounded-full bg-[var(--lt-surface-high)] overflow-hidden">
-                          <div
-                            className="h-full bg-[var(--lt-primary)] transition-[width] duration-150"
-                            style={{ width: `${Math.max(4, pct)}%` }}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0 justify-end">
-                      {isDownloading && onCancelDownload ? (
-                        <button
-                          type="button"
-                          onClick={() => onCancelDownload(dl.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)]"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                          <span>Cancel</span>
-                        </button>
-                      ) : (
-                        <>
-                          {isCompletedOffline && (
-                            <button
-                              type="button"
-                              onClick={triggerPlay}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--lt-on-bg)] text-[var(--lt-bg)] text-xs font-semibold hover:opacity-90"
-                            >
-                              {dl.isAudioOnly ? <Headphones className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                              <span>Play</span>
-                            </button>
-                          )}
-                          {(isFailed || (!dl.storedOffline && dl.streamUrl)) && onRetryDownload && (
-                            <button
-                              type="button"
-                              onClick={() => onRetryDownload(dl)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--lt-primary)] text-white text-xs font-semibold hover:opacity-90"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>{isFailed ? 'Retry' : 'Save Offline'}</span>
-                            </button>
-                          )}
-                          {onExportOfflineFile && (isCompletedOffline || dl.streamUrl) && (
-                            <button
-                              type="button"
-                              onClick={() => onExportOfflineFile(dl)}
-                              title="Save copy to device downloads"
-                              aria-label="Save file to device"
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)]"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span className="hidden md:inline">File</span>
-                            </button>
-                          )}
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onDeleteDownload(dl.id)}
-                        aria-label="Delete download"
-                        className="p-2 rounded-full text-[var(--lt-on-surface-var)] hover:text-[var(--lt-error)] hover:bg-[var(--lt-surface-high)]"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {/* Developer Footer */}
       <footer className="mt-14 pt-6 border-t border-[var(--lt-outline-var)] flex items-center justify-center gap-2 text-xs text-[var(--lt-on-surface-var)]">

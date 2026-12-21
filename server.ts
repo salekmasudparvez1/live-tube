@@ -408,11 +408,18 @@ function streamFileToResponse(
   res.setHeader('Content-Type', contentType);
   res.setHeader('Content-Length', String(stat.size));
   res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Accept-Ranges', 'none');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-LiveTube-Engine', engineHeader);
 
   const readStream = fs.createReadStream(filePath);
-  const cleanup = () => cleanupTempFiles(tmpPrefix);
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    cleanupTempFiles(tmpPrefix);
+  };
   readStream.on('close', cleanup);
   readStream.on('error', () => {
     cleanup();
@@ -420,7 +427,9 @@ function streamFileToResponse(
     else res.end();
   });
   res.on('close', () => {
-    readStream.destroy();
+    if (!res.writableEnded) {
+      readStream.destroy();
+    }
     cleanup();
   });
   readStream.pipe(res);
@@ -430,6 +439,11 @@ function streamFileToResponse(
  * 100% self-contained server-side HD downloader using InnerTube + local ffmpeg stream-copy muxing.
  * Zero external bridges, zero user installs required.
  */
+interface HdDownloadOutcome {
+  ok: boolean;
+  reason?: 'bot_check' | 'unavailable';
+}
+
 async function handleSelfContainedHdDownload(
   videoId: string,
   spec: (typeof QUALITY_MAP)[string],
@@ -437,10 +451,13 @@ async function handleSelfContainedHdDownload(
   ffmpegPath: string | undefined,
   signal: AbortSignal,
   res: express.Response
-): Promise<boolean> {
+): Promise<HdDownloadOutcome> {
   const resolved = await fetchInnerTubePlayer(videoId);
-  if (!resolved || (!resolved.videoStreams?.length && !resolved.audioStreams?.length)) {
-    return false;
+  if (!resolved) {
+    return { ok: false, reason: 'unavailable' };
+  }
+  if (!resolved.videoStreams?.length && !resolved.audioStreams?.length) {
+    return { ok: false, reason: resolved.requiresSignIn ? 'bot_check' : 'unavailable' };
   }
 
   const audioPool: any[] = (resolved.audioStreams || []).filter((a: any) => a?.url);
@@ -452,7 +469,7 @@ async function handleSelfContainedHdDownload(
     const chosen = (matching.length > 0 ? matching : audioPool).sort(
       (a, b) => (b.bitrate || 0) - (a.bitrate || 0)
     )[0];
-    if (!chosen) return false;
+    if (!chosen) return { ok: false, reason: 'unavailable' };
 
     const tmpPrefix = path.join(os.tmpdir(), `livetube_hd_${crypto.randomBytes(8).toString('hex')}`);
     const outFile = `${tmpPrefix}.${spec.ext}`;
@@ -460,13 +477,13 @@ async function handleSelfContainedHdDownload(
       await fetchMediaToFile(chosen.url, chosen.clientType, outFile, signal);
       if (signal.aborted) {
         cleanupTempFiles(tmpPrefix);
-        return true;
+        return { ok: true };
       }
       streamFileToResponse(outFile, spec.contentType, safeFilename, 'builtin-audio', tmpPrefix, res);
-      return true;
+      return { ok: true };
     } catch {
       cleanupTempFiles(tmpPrefix);
-      return false;
+      return { ok: false, reason: 'unavailable' };
     }
   }
 
@@ -484,17 +501,17 @@ async function handleSelfContainedHdDownload(
       await fetchMediaToFile(chosen.url, chosen.clientType, outFile, signal);
       if (signal.aborted) {
         cleanupTempFiles(tmpPrefix);
-        return true;
+        return { ok: true };
       }
       streamFileToResponse(outFile, 'video/mp4', safeFilename, 'builtin-muxed', tmpPrefix, res);
-      return true;
+      return { ok: true };
     } catch {
       cleanupTempFiles(tmpPrefix);
-      return false;
+      return { ok: false, reason: 'unavailable' };
     }
   }
 
-  if (!ffmpegPath || audioPool.length === 0) return false;
+  if (!ffmpegPath || audioPool.length === 0) return { ok: false, reason: 'unavailable' };
 
   // Prefer H.264 MP4 video-only so stream-copy into MP4 is instantaneous & plays everywhere
   const h264WithinCap = videoPool
@@ -514,7 +531,7 @@ async function handleSelfContainedHdDownload(
     .filter((a) => /mp4|m4a/i.test(a.mimeType || ''))
     .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
   const bestAud = m4aAudios[0] || audioPool[0];
-  if (!bestVid || !bestAud) return false;
+  if (!bestVid || !bestAud) return { ok: false, reason: 'unavailable' };
 
   const tmpPrefix = path.join(os.tmpdir(), `livetube_hd_${crypto.randomBytes(8).toString('hex')}`);
   const vidFile = `${tmpPrefix}_v.mp4`;
@@ -527,7 +544,7 @@ async function handleSelfContainedHdDownload(
     ]);
     if (signal.aborted) {
       cleanupTempFiles(tmpPrefix);
-      return true;
+      return { ok: true };
     }
     const muxRes = await runProcessToNull(
       ffmpegPath,
@@ -536,13 +553,13 @@ async function handleSelfContainedHdDownload(
     );
     if (!muxRes.ok || !fs.existsSync(outFile)) {
       cleanupTempFiles(tmpPrefix);
-      return false;
+      return { ok: false, reason: 'unavailable' };
     }
     streamFileToResponse(outFile, 'video/mp4', safeFilename, 'builtin-ffmpeg-hd', tmpPrefix, res);
-    return true;
+    return { ok: true };
   } catch {
     cleanupTempFiles(tmpPrefix);
-    return false;
+    return { ok: false, reason: 'unavailable' };
   }
 }
 
@@ -598,7 +615,7 @@ async function createServer() {
       if (!res.writableEnded) controller.abort();
     });
 
-    const ok = await handleSelfContainedHdDownload(
+    const outcome = await handleSelfContainedHdDownload(
       videoId,
       spec,
       safeFilename,
@@ -606,7 +623,13 @@ async function createServer() {
       controller.signal,
       res
     );
-    if (!ok && !res.headersSent && !controller.signal.aborted) {
+    if (!outcome.ok && !res.headersSent && !controller.signal.aborted) {
+      if (outcome.reason === 'bot_check') {
+        return res.status(403).json({
+          error: 'YouTube blocked anonymous downloads from this server IP. Configure YTDLP_COOKIES_BASE64 or YTDLP_PROXY on your server.',
+          code: 'YT_BOT_CHECK'
+        });
+      }
       return res.status(502).json({ error: 'Unable to prepare this video for download right now.' });
     }
   });
@@ -638,7 +661,7 @@ async function createServer() {
 
     // If yt-dlp binary is missing on this host, go straight to the built-in InnerTube + ffmpeg muxer
     if (!info.available || !info.binaryPath) {
-      const ok = await handleSelfContainedHdDownload(
+      const outcome = await handleSelfContainedHdDownload(
         videoId,
         spec,
         safeFilename,
@@ -646,7 +669,13 @@ async function createServer() {
         controller.signal,
         res
       );
-      if (!ok && !res.headersSent && !controller.signal.aborted) {
+      if (!outcome.ok && !res.headersSent && !controller.signal.aborted) {
+        if (outcome.reason === 'bot_check') {
+          return res.status(403).json({
+            error: 'YouTube blocked anonymous downloads from this server IP. Configure YTDLP_COOKIES_BASE64 or YTDLP_PROXY on your server.',
+            code: 'YT_BOT_CHECK'
+          });
+        }
         return res.status(502).json({ error: 'Download failed for this video.' });
       }
       return;
@@ -687,7 +716,7 @@ async function createServer() {
       // Automatic seamless fallback to built-in InnerTube + ffmpeg HD muxer if yt-dlp hits any error!
       if (!succeeded) {
         cleanupTempFiles(tmpPrefix);
-        const fallbackOk = await handleSelfContainedHdDownload(
+        const fallbackOutcome = await handleSelfContainedHdDownload(
           videoId,
           spec,
           safeFilename,
@@ -695,10 +724,14 @@ async function createServer() {
           controller.signal,
           res
         );
-        if (fallbackOk) return;
+        if (fallbackOutcome.ok) return;
         const mapped = classifyYtDlpError(lastStderr);
+        const message =
+          mapped.code === 'YT_BOT_CHECK' || fallbackOutcome.reason === 'bot_check'
+            ? 'YouTube is blocking anonymous downloads from this server IP (bot check). Add server cookies (YTDLP_COOKIES_BASE64) or proxy (YTDLP_PROXY), or try from a residential network.'
+            : mapped.message;
         if (!res.headersSent) {
-          return res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+          return res.status(mapped.status).json({ error: message, code: mapped.code });
         }
         return;
       }
@@ -711,7 +744,7 @@ async function createServer() {
         .map((f) => path.join(tmpDir, f));
 
       if (createdFiles.length === 0) {
-        const fallbackOk = await handleSelfContainedHdDownload(
+        const fallbackOutcome = await handleSelfContainedHdDownload(
           videoId,
           spec,
           safeFilename,
@@ -719,7 +752,7 @@ async function createServer() {
           controller.signal,
           res
         );
-        if (fallbackOk) return;
+        if (fallbackOutcome.ok) return;
         return res.status(502).json({ error: 'Download produced no output file.' });
       }
 

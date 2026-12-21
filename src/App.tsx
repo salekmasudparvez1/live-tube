@@ -83,6 +83,7 @@ import {
   clearAllOfflineBlobs,
   deleteOfflineBlob,
   downloadAndPersistOffline,
+  downloadFileToDeviceWithFeedback,
   getOfflineBlob,
   getOfflineBlobByVideoId,
   getOfflineStorageEstimate,
@@ -1007,7 +1008,7 @@ export function App() {
         downloadControllersRef.current.delete(dlEntry.id);
       }
     },
-    [refreshStorageEstimate, showToast, ytDlpStatus.baseUrl]
+    [refreshStorageEstimate, showToast]
   );
 
   const handleDownloadOffline = useCallback(
@@ -1081,28 +1082,30 @@ export function App() {
         showToast('Saved offline copy to your device downloads');
         return;
       }
-      if (/^[a-zA-Z0-9_-]{11}$/.test(dl.videoId) && (dl.engine === 'yt-dlp' || !dl.streamUrl)) {
+      const urls: string[] = [];
+      if (/^[a-zA-Z0-9_-]{11}$/.test(dl.videoId)) {
         const q = new URLSearchParams({
           videoId: dl.videoId,
           audioOnly: dl.isAudioOnly ? '1' : '0',
           filename
         });
         if (dl.ytdlpQuality) q.set('quality', dl.ytdlpQuality);
-        const a = document.createElement('a');
-        a.href = `/api/ytdlp/download?${q.toString()}`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        showToast('Downloading file from server…');
-        return;
+        urls.push(`/api/ytdlp/download?${q.toString()}`);
+        urls.push(`/api/download-hd?${q.toString()}`);
       }
       if (dl.streamUrl) {
-        const a = document.createElement('a');
-        a.href = `/api/proxy-download?url=${encodeURIComponent(dl.streamUrl)}&filename=${encodeURIComponent(filename)}`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        showToast('Downloading file…');
+        urls.push(`/api/proxy-download?url=${encodeURIComponent(dl.streamUrl)}&filename=${encodeURIComponent(filename)}`);
+      }
+      if (urls.length === 0) {
+        showToast('No downloadable source available for this item.');
+        return;
+      }
+      showToast('Preparing file download…');
+      try {
+        await downloadFileToDeviceWithFeedback(urls, filename, dl.mimeType || (dl.isAudioOnly ? 'audio/mp4' : 'video/mp4'));
+        showToast('Saved file to your device downloads');
+      } catch (e: any) {
+        showToast(`Download failed: ${e?.message || 'Unable to fetch media'}`);
       }
     },
     [showToast]
@@ -1808,6 +1811,13 @@ export function App() {
         onCreatePlaylistAndAdd={handleCreatePlaylistAndAdd}
         onDownloadOffline={handleDownloadOffline}
         onShare={handleShare}
+        downloads={downloads}
+        onOpenDownloads={() => {
+          setLibraryTab('downloads');
+          setActiveRoute('library');
+          setPlayerMinimized(true);
+        }}
+        onNotify={showToast}
       />
 
       {/* Quick Open YouTube Link / @Handle Modal */}

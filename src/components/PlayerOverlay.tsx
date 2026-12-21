@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import {
   AudioStreamOption,
+  DownloadEntity,
   PlayerEngineMode,
   PlaylistEntity,
   PreferredFormat,
@@ -54,6 +55,7 @@ import { apiFetchDirectAudioStreams } from '../services/storage';
 import { ChannelAvatar, CompactVideoRowCard } from './VideoCard';
 import { CinemaPlayer, CinemaStats } from './CinemaPlayer';
 import { CommentsSection } from './CommentsSection';
+import { DownloadSheetModal } from './DownloadSheetModal';
 
 interface PlayerOverlayProps {
   video: VideoItem | null;
@@ -99,6 +101,9 @@ interface PlayerOverlayProps {
     ytdlpQuality?: string
   ) => void;
   onShare: (video: VideoItem) => void;
+  downloads?: DownloadEntity[];
+  onOpenDownloads?: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -256,7 +261,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   onAddToPlaylist,
   onCreatePlaylistAndAdd,
   onDownloadOffline,
-  onShare
+  onShare,
+  downloads = [],
+  onOpenDownloads,
+  onNotify
 }) => {
   const [engineMode, setEngineMode] = useState<PlayerEngineMode>('YOUTUBE_EMBED_FALLBACK');
   const [useNoCookie, setUseNoCookie] = useState(true);
@@ -1457,8 +1465,6 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   // Keeps CinemaPlayer (<video> / dual-track <audio> / YouTube <iframe>) mounted at the EXACT same DOM slot
   // so minimizing, expanding, or popping out NEVER restarts or reloads playback!
   const related = (streamDetails?.relatedVideos || []).filter((r) => r.id !== video.id).slice(0, 20);
-  const videoDownloadOptions = streamDetails?.videoStreams.filter((s) => !s.isVideoOnly && s.url) || [];
-  const audioDownloadOptions = streamDetails?.audioStreams.filter((s) => s.url) || [];
   const miniProgressPct = durationSec > 0 ? Math.min(100, Math.max(0, (currentSec / durationSec) * 100)) : 0;
 
   const handleMiniSeek = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -2220,216 +2226,18 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         </Modal>
       )}
 
-      {/* Download Offline Modal */}
+      {/* Download Offline Sheet (YouTube-style) */}
       {showDownloadModal && (
-        <Modal title="Download Video or Audio" onClose={() => setShowDownloadModal(false)}>
-          <div className="mb-4 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--lt-surface-high)] text-[11px] text-[var(--lt-on-surface-var)]">
-            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-              <HardDrive className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              <span className="text-emerald-500 font-semibold">
-                Built-in HD Engine{ytDlpVersion ? ` · ${ytDlpVersion}` : ' · Ready'}
-              </span>
-              <span className="truncate">· Save offline or download file directly</span>
-            </span>
-          </div>
-
-          <div className="space-y-4 max-h-80 overflow-y-auto lt-scrollbar pr-1">
-            <div className="space-y-2">
-              <div className="text-xs font-semibold text-emerald-500">
-                HD Video &amp; Audio (Direct from Server)
-              </div>
-              <div className="space-y-1.5">
-                {([
-                  { key: '1080', label: '1080p Full HD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
-                  { key: '720', label: '720p HD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
-                  { key: '480', label: '480p SD MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
-                  { key: '360', label: '360p Compact MP4', mime: 'video/mp4', audio: false, ext: 'mp4' },
-                  { key: 'audio_m4a', label: 'Audio Best M4A', mime: 'audio/mp4', audio: true, ext: 'm4a' },
-                  { key: 'audio_opus', label: 'Audio Opus WebM', mime: 'audio/webm', audio: true, ext: 'webm' }
-                ] as const).map((opt) => {
-                  const targetDetails: StreamDetails = streamDetails || {
-                    videoId: video.id,
-                    title: video.title,
-                    description: video.description || '',
-                    channelName: video.channelName,
-                    channelId: video.channelId,
-                    channelAvatarUrl: video.channelAvatarUrl || '',
-                    subscriberCount: 0,
-                    viewsCount: video.viewsCount,
-                    likesCount: 0,
-                    durationSeconds: video.durationSeconds,
-                    uploadDate: video.publishedText,
-                    thumbnailUrl: video.thumbnailUrl,
-                    videoStreams: [],
-                    audioStreams: [],
-                    relatedVideos: [],
-                    sourceInstance: 'builtin',
-                    requiresSignIn: false
-                  };
-                  const safeTitle = (targetDetails.title || video.id)
-                    .replace(/[^a-zA-Z0-9._-]/g, '_')
-                    .slice(0, 40);
-                  const fileHref = `/api/ytdlp/download?videoId=${encodeURIComponent(video.id)}&quality=${opt.key}&audioOnly=${opt.audio ? '1' : '0'}&filename=${encodeURIComponent(`${safeTitle}.${opt.ext}`)}`;
-                  return (
-                    <div key={opt.key} className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onDownloadOffline(
-                            targetDetails,
-                            '',
-                            opt.label,
-                            opt.mime,
-                            opt.audio,
-                            -1,
-                            undefined,
-                            true,
-                            opt.key
-                          );
-                          setShowDownloadModal(false);
-                        }}
-                        className="flex-1 flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-xs font-semibold text-emerald-700 dark:text-emerald-200 hover:bg-emerald-500/22 text-left"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          {opt.audio ? (
-                            <Headphones className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
-                          ) : (
-                            <HardDrive className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
-                          )}
-                          <span>{opt.label}</span>
-                        </span>
-                        <span className="text-[11px] opacity-80 font-medium">
-                          Save offline
-                        </span>
-                      </button>
-                      <a
-                        href={fileHref}
-                        title={`Download ${opt.label} file`}
-                        aria-label={`Download ${opt.label} file`}
-                        onClick={() => setShowDownloadModal(false)}
-                        className="w-10 h-10 rounded-xl border border-emerald-500/35 bg-emerald-500/10 flex items-center justify-center hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 shrink-0"
-                      >
-                        <Download className="w-4 h-4" />
-                      </a>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-              {videoDownloadOptions.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-[var(--lt-on-surface-var)]">
-                    Video Streams (Offline + File)
-                  </div>
-                  {videoDownloadOptions.map((s) => {
-                    const ext = /mp4/i.test(s.mimeType) ? 'MP4' : 'WebM';
-                    const size = s.contentLength > 0 ? formatBytes(s.contentLength) : '';
-                    return (
-                      <div
-                        key={`dl_${s.qualityLabel}_${s.bitrate}`}
-                        className="flex items-center gap-2"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!streamDetails) return;
-                            onDownloadOffline(
-                              streamDetails,
-                              s.url,
-                              `${s.qualityLabel} ${ext}`,
-                              s.mimeType,
-                              false,
-                              s.contentLength,
-                              s.clientType,
-                              false
-                            );
-                            setShowDownloadModal(false);
-                          }}
-                          className="flex-1 flex items-center justify-between px-4 py-2.5 rounded-xl border border-[var(--lt-outline)] text-sm font-medium text-left hover:bg-white/10"
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <HardDrive className="w-4 h-4 text-[var(--lt-primary)]" />
-                            <span>{s.qualityLabel} {ext}</span>
-                          </span>
-                          <span className="text-xs text-[var(--lt-on-surface-var)] tabular-nums">
-                            {size || 'Save offline'}
-                          </span>
-                        </button>
-                        <a
-                          href={`/api/proxy-download?url=${encodeURIComponent(s.url)}${s.clientType ? `&client=${encodeURIComponent(s.clientType)}` : ''}&filename=${encodeURIComponent(
-                            `${(streamDetails?.title || video.title).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40)}.${ext.toLowerCase()}`
-                          )}`}
-                          title="Download raw file"
-                          aria-label="Download raw file"
-                          onClick={() => setShowDownloadModal(false)}
-                          className="w-10 h-10 rounded-xl border border-[var(--lt-outline)] flex items-center justify-center hover:bg-white/10 text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] shrink-0"
-                        >
-                          <Download className="w-4 h-4" />
-                        </a>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {audioDownloadOptions.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-[var(--lt-on-surface-var)]">
-                    Audio Only (Offline Background Play)
-                  </div>
-                  {audioDownloadOptions.slice(0, 4).map((aStream) => {
-                    const ext = /mp4/i.test(aStream.mimeType) ? 'M4A' : 'WebM';
-                    const size = aStream.contentLength > 0 ? formatBytes(aStream.contentLength) : '';
-                    return (
-                      <div
-                        key={`dla_${aStream.bitrate}_${aStream.qualityLabel}`}
-                        className="flex items-center gap-2"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!streamDetails) return;
-                            onDownloadOffline(
-                              streamDetails,
-                              aStream.url,
-                              `Audio ${aStream.qualityLabel} ${ext}`,
-                              aStream.mimeType,
-                              true,
-                              aStream.contentLength,
-                              aStream.clientType,
-                              false
-                            );
-                            setShowDownloadModal(false);
-                          }}
-                          className="flex-1 flex items-center justify-between px-4 py-2.5 rounded-xl border border-[var(--lt-outline)] text-sm font-medium text-left hover:bg-white/10"
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <Headphones className="w-4 h-4 text-[var(--lt-primary)]" />
-                            <span>{aStream.qualityLabel} {ext}</span>
-                          </span>
-                          <span className="text-xs text-[var(--lt-on-surface-var)] tabular-nums">
-                            {size || 'Save offline'}
-                          </span>
-                        </button>
-                        <a
-                          href={`/api/proxy-download?url=${encodeURIComponent(aStream.url)}${aStream.clientType ? `&client=${encodeURIComponent(aStream.clientType)}` : ''}&filename=${encodeURIComponent(
-                            `${(streamDetails?.title || video.title).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40)}.${ext.toLowerCase()}`
-                          )}`}
-                          title="Download raw audio file"
-                          aria-label="Download raw audio file"
-                          onClick={() => setShowDownloadModal(false)}
-                          className="w-10 h-10 rounded-xl border border-[var(--lt-outline)] flex items-center justify-center hover:bg-white/10 text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] shrink-0"
-                        >
-                          <Download className="w-4 h-4" />
-                        </a>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-        </Modal>
+        <DownloadSheetModal
+          video={video}
+          streamDetails={streamDetails}
+          downloads={downloads}
+          ytDlpVersion={ytDlpVersion}
+          onClose={() => setShowDownloadModal(false)}
+          onDownloadOffline={onDownloadOffline}
+          onOpenDownloads={onOpenDownloads}
+          onNotify={onNotify}
+        />
       )}
 
       {/* Save to Playlist Modal */}
