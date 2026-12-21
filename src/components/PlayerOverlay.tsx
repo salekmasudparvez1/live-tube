@@ -53,6 +53,7 @@ import {
 import { apiFetchDirectAudioStreams } from '../services/storage';
 import { ChannelAvatar, CompactVideoRowCard } from './VideoCard';
 import { CinemaPlayer, CinemaStats } from './CinemaPlayer';
+import { CommentsSection } from './CommentsSection';
 
 interface PlayerOverlayProps {
   video: VideoItem | null;
@@ -327,26 +328,18 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     }
   }, []);
 
-  // Capture exact playback position when transitioning into minimized background audio
+  // Freeze the initial resume timestamp once per video.id so embedSrc never mutates mid-playback
+  const initialStartSecRef = useRef<number>(0);
+
+  // Minimize / expand without ever tearing down or restarting the active video/iframe element
   const handleMinimizeAction = useCallback(
     (min: boolean) => {
-      if (min && !isAudioOnly && backgroundPlayEnabled) {
-        const vidSec = nativeVideoRef.current?.currentTime;
-        const sec = typeof vidSec === 'number' && Number.isFinite(vidSec) && vidSec > 0 ? vidSec : currentSecRef.current;
-        if (sec > 1) {
-          pendingResumeSecRef.current = sec;
-        }
-        unlockAudioElement();
-      } else if (!min && isMinimized && !isPopup && !isAudioOnly && backgroundPlayEnabled) {
-        const audSec = nativeAudioRef.current?.currentTime;
-        const sec = typeof audSec === 'number' && Number.isFinite(audSec) && audSec > 0 ? audSec : currentSecRef.current;
-        if (sec > 1) {
-          pendingResumeSecRef.current = sec;
-        }
+      if (min && document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
       }
       onMinimize(min);
     },
-    [isAudioOnly, backgroundPlayEnabled, isMinimized, isPopup, onMinimize, unlockAudioElement]
+    [onMinimize]
   );
 
   // Switch between video and audio-only while preserving exact timestamp and gesture unlock
@@ -392,6 +385,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     failedDualStreamRef.current = false;
     audioDirectFetchingRef.current = false;
     pendingResumeSecRef.current = null;
+    initialStartSecRef.current = savedPositionMs > 3000 ? Math.floor(savedPositionMs / 1000) : 0;
     setCurrentSec(0);
     currentSecRef.current = 0;
     setDurationSec(video.durationSeconds || 0);
@@ -503,9 +497,8 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       }
     : audioCandidates[audioCandidateIndex] || null;
 
-  const isBackgroundAudioActive =
-    Boolean(video) &&
-    (isAudioOnly || (isMinimized && !isPopup && backgroundPlayEnabled));
+  // Keep hidden audio host strictly for Audio-Only mode so minimizing video never unmounts/restarts the live player
+  const isBackgroundAudioActive = Boolean(video) && isAudioOnly;
 
   const useNativeAudioHost =
     isBackgroundAudioActive &&
@@ -605,9 +598,9 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     setEngineMode('YOUTUBE_EMBED_FALLBACK');
   }, [engineMode, isAudioOnly, offlineMediaUrl, selectedVideoStream?.isVideoOnly, streamDetails?.videoStreams]);
 
-  // Dual-Track A/V drift correction & buffer sync loop (runs every 450ms when HD dual-track is active)
+  // Dual-Track A/V drift correction & buffer sync loop (runs continuously while playing, even in miniplayer)
   useEffect(() => {
-    if (!isDualTrackActive || isMinimized) {
+    if (!isDualTrackActive) {
       setAvDriftMs(null);
       return;
     }
@@ -627,7 +620,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       }
     }, 450);
     return () => window.clearInterval(timer);
-  }, [isDualTrackActive, isMinimized]);
+  }, [isDualTrackActive]);
 
   // Watchdog for stalled native audio (advances candidate cleanly instead of silently failing!)
   useEffect(() => {
@@ -643,7 +636,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
   // 9s stalled/buffering watchdog for native video playback (allows high-bitrate 1080p buffers)
   useEffect(() => {
-    if (offlineMediaUrl || !video || isAudioOnly || isMinimized || engineMode !== 'HTML5_NATIVE') return;
+    if (offlineMediaUrl || !video || isAudioOnly || engineMode !== 'HTML5_NATIVE') return;
     const timer = window.setTimeout(() => {
       const el = nativeVideoRef.current;
       if (el && el.readyState < 2) {
@@ -651,7 +644,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       }
     }, 9000);
     return () => window.clearTimeout(timer);
-  }, [video?.id, engineMode, isAudioOnly, isMinimized, selectedVideoStream?.url, handleNativeVideoError]);
+  }, [video?.id, engineMode, isAudioOnly, selectedVideoStream?.url, handleNativeVideoError]);
 
   // SponsorBlock check (works for both Native HTML5 and YouTube IFrame Embed via postMessage!)
   const checkSponsorBlock = useCallback(
@@ -1079,6 +1072,27 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     [streamDetails?.description, video?.description]
   );
 
+  const embedHost =
+    engineMode === 'YOUTUBE_WEB_FALLBACK' || !useNoCookie
+      ? 'https://www.youtube.com'
+      : 'https://www.youtube-nocookie.com';
+
+  // Memoize embedSrc so savedPositionMs updates never mutate the iframe URL mid-playback
+  const embedSrc = useMemo(() => {
+    if (!video) return '';
+    const startSec = initialStartSecRef.current;
+    const startParam = startSec > 3 ? `&start=${startSec}` : '';
+    const chromeParams = interactiveEmbed
+      ? 'controls=1&rel=0&playsinline=1&enablejsapi=1'
+      : 'controls=0&modestbranding=1&rel=0&iv_load_policy=3&disablekb=1&fs=0&playsinline=1&enablejsapi=1';
+    if (engineMode === 'YOUTUBE_WEB_FALLBACK') {
+      return `${embedHost}/embed/${video.id}?autoplay=1&${chromeParams}${startParam}`;
+    }
+    return `${embedHost}/embed/${video.id}?autoplay=1&${chromeParams}&origin=${encodeURIComponent(
+      window.location.origin
+    )}${startParam}`;
+  }, [video?.id, engineMode, embedHost, interactiveEmbed]);
+
   if (!video) return null;
 
   const channelId = streamDetails?.channelId || video.channelId;
@@ -1094,22 +1108,6 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       : liked
       ? '1'
       : 'Like';
-
-  const embedHost =
-    engineMode === 'YOUTUBE_WEB_FALLBACK' || !useNoCookie
-      ? 'https://www.youtube.com'
-      : 'https://www.youtube-nocookie.com';
-  const startParam = savedPositionMs > 3000 ? `&start=${Math.floor(savedPositionMs / 1000)}` : '';
-  // Chromeless params hide YouTube's built-in seekbar, annotations, share/settings chrome & keyboard traps
-  const chromeParams = interactiveEmbed
-    ? 'controls=1&rel=0&playsinline=1&enablejsapi=1'
-    : 'controls=0&modestbranding=1&rel=0&iv_load_policy=3&disablekb=1&fs=0&playsinline=1&enablejsapi=1';
-  const embedSrc =
-    engineMode === 'YOUTUBE_WEB_FALLBACK'
-      ? `${embedHost}/embed/${video.id}?autoplay=1&${chromeParams}${startParam}`
-      : `${embedHost}/embed/${video.id}?autoplay=1&${chromeParams}&origin=${encodeURIComponent(
-          window.location.origin
-        )}${startParam}`;
 
   const nativeVideoSrc = offlineMediaUrl
     ? offlineMediaUrl
@@ -1455,255 +1453,283 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     />
   );
 
-  // FLOATING DRAGGABLE POPUP PLAYER
-  if (isMinimized && isPopup) {
-    return (
-      <>
-        {persistentAudioHost}
-        <div
-          style={{ right: popupPos.x, bottom: popupPos.y }}
-          className="fixed z-50 w-[300px] sm:w-[340px] rounded-2xl overflow-hidden bg-[var(--lt-surface-high)] border border-[var(--lt-outline)] shadow-2xl"
-        >
-          <div className="w-full aspect-video bg-black relative">
-            {renderViewport(true)}
-            <div
-              onPointerDown={(e) => {
-                (e.target as HTMLElement).setPointerCapture(e.pointerId);
-                dragRef.current = {
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  origX: popupPos.x,
-                  origY: popupPos.y
-                };
-              }}
-              onPointerMove={(e) => {
-                if (!dragRef.current) return;
-                const dx = dragRef.current.startX - e.clientX;
-                const dy = dragRef.current.startY - e.clientY;
-                setPopupPos({
-                  x: Math.max(8, Math.min(window.innerWidth - 320, dragRef.current.origX + dx)),
-                  y: Math.max(8, Math.min(window.innerHeight - 220, dragRef.current.origY + dy))
-                });
-              }}
-              onPointerUp={() => {
-                dragRef.current = null;
-              }}
-              className="absolute top-0 inset-x-0 h-7 bg-gradient-to-b from-black/60 to-transparent cursor-move"
-              title="Drag to move popup"
-            />
-          </div>
-          <div className="flex items-center gap-2 px-3 py-2">
-            <div className="flex-1 min-w-0">
-              <div className="text-xs font-semibold text-[var(--lt-on-bg)] truncate">{video.title}</div>
-              <div className="text-[11px] text-[var(--lt-on-surface-var)] truncate">{channelName}</div>
-            </div>
-            <button
-              type="button"
-              onClick={togglePlayPause}
-              className="p-1.5 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
-              aria-label="Play or pause"
-            >
-              {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setIsPopup(false);
-                handleMinimizeAction(false);
-              }}
-              className="p-1.5 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
-              aria-label="Expand player"
-            >
-              <Maximize className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setIsPopup(false);
-                onClose();
-              }}
-              className="p-1.5 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
-              aria-label="Close player"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </>
-    );
-  }
-
-  // DOCKED MINI-PLAYER BAR
-  if (isMinimized) {
-    const frac = durationSec > 0 ? Math.min(100, (currentSec / durationSec) * 100) : 0;
-    return (
-      <>
-        {persistentAudioHost}
-        <div className="fixed bottom-16 md:bottom-3 left-0 right-0 md:left-auto md:right-4 md:w-[400px] z-40">
-          <div
-            onClick={() => handleMinimizeAction(false)}
-            className="bg-[var(--lt-surface-high)] md:rounded-2xl border-t md:border border-[var(--lt-outline-var)] shadow-2xl overflow-hidden cursor-pointer"
-          >
-            <div className="flex items-center gap-3 p-2 pr-1">
-              <img
-                src={video.thumbnailUrl}
-                alt={video.title}
-                referrerPolicy="no-referrer"
-                className="w-16 h-10 rounded-lg object-cover bg-black shrink-0"
-              />
-              <div className="flex-1 min-w-0">
-                <div className="text-xs font-semibold text-[var(--lt-on-bg)] truncate">{video.title}</div>
-                <div className="text-[11px] text-[var(--lt-on-surface-var)] truncate">
-                  {isAudioOnly ? `Audio · ${channelName}` : channelName}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  togglePlayPause();
-                }}
-                aria-label="Play or pause"
-                className="p-2 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
-              >
-                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  playNextTrack();
-                }}
-                aria-label="Next track"
-                className="p-2 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
-              >
-                <SkipForward className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setIsPopup(true);
-                }}
-                aria-label="Floating popup player"
-                className="p-2 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)] hidden sm:flex"
-              >
-                <PictureInPicture2 className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClose();
-                }}
-                aria-label="Close player"
-                className="p-2 rounded-full hover:bg-white/10 text-[var(--lt-on-bg)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="h-[2px] w-full bg-[var(--lt-surface-highest)]">
-              <div
-                className="h-full bg-[var(--lt-primary)] transition-all duration-300"
-                style={{ width: `${frac}%` }}
-              />
-            </div>
-          </div>
-        </div>
-      </>
-    );
-  }
-
-  // EXPANDED YOUTUBE PRO WATCH PAGE OVERLAY
+  // SINGLE UNIFIED CONTAINER: Expanded Watch Page <-> YouTube Miniplayer <-> Draggable Popup
+  // Keeps CinemaPlayer (<video> / dual-track <audio> / YouTube <iframe>) mounted at the EXACT same DOM slot
+  // so minimizing, expanding, or popping out NEVER restarts or reloads playback!
   const related = (streamDetails?.relatedVideos || []).filter((r) => r.id !== video.id).slice(0, 20);
   const videoDownloadOptions = streamDetails?.videoStreams.filter((s) => !s.isVideoOnly && s.url) || [];
   const audioDownloadOptions = streamDetails?.audioStreams.filter((s) => s.url) || [];
+  const miniProgressPct = durationSec > 0 ? Math.min(100, Math.max(0, (currentSec / durationSec) * 100)) : 0;
+
+  const handleMiniSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (durationSec <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    seekToSeconds(pct * durationSec);
+  };
 
   return (
     <>
       {persistentAudioHost}
       <div
         ref={watchScrollRef}
-        className="fixed inset-0 z-50 bg-[var(--lt-bg)] overflow-y-auto lt-scrollbar scroll-smooth"
+        style={isMinimized && isPopup ? { right: popupPos.x, bottom: popupPos.y } : undefined}
+        className={
+          isMinimized
+            ? isPopup
+              ? 'fixed z-50 w-[320px] sm:w-[372px] rounded-xl overflow-hidden bg-[var(--lt-surface-high)] border border-[var(--lt-outline-var)] shadow-[0_14px_44px_rgba(0,0,0,0.68)] transition-shadow duration-200'
+              : 'fixed z-40 bottom-[66px] md:bottom-5 left-2 right-2 md:left-auto md:right-5 md:w-[396px] rounded-xl overflow-hidden bg-[var(--lt-surface-high)] border border-[var(--lt-outline-var)] shadow-[0_10px_36px_rgba(0,0,0,0.62)] transition-shadow duration-200'
+            : 'fixed inset-0 z-50 bg-[var(--lt-bg)] overflow-y-auto lt-scrollbar scroll-smooth'
+        }
       >
       {/* Slim Top Controls Strip inside Watch View */}
-      <div className="sticky top-0 z-30 h-12 px-3 sm:px-6 flex items-center justify-between bg-[var(--lt-bg)]/95 backdrop-blur-md border-b border-[var(--lt-outline-var)]/60">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={() => handleMinimizeAction(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full hover:bg-[var(--lt-surface-high)] text-sm font-medium text-[var(--lt-on-bg)]"
-          >
-            <ChevronDown className="w-5 h-5" />
-            <span className="hidden sm:inline">Minimize</span>
-          </button>
-          <span className="text-xs text-[var(--lt-on-surface-var)] truncate hidden md:inline">
-            {video.title}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={cycleEngine}
-            title="Switch playback engine"
-            className="px-2.5 py-1 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-[11px] font-semibold text-[var(--lt-on-bg)] whitespace-nowrap"
-          >
-            {engineBadge}
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsTheater((t) => !t)}
-            title="Theater mode (T)"
-            className="hidden lg:flex w-8 h-8 rounded-full items-center justify-center hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
-          >
-            <RectangleHorizontal className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setIsPopup(true);
-              handleMinimizeAction(true);
-            }}
-            title="Floating popup player"
-            className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
-          >
-            <PictureInPicture2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            title="Fullscreen (F)"
-            className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
-          >
-            {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            title="Close player"
-            className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Main Watch Layout */}
-      <div className="max-w-[1680px] mx-auto px-0 lg:px-6 pt-0 lg:pt-5 pb-16">
-        <div className={`flex flex-col ${isTheater ? '' : 'lg:flex-row'} gap-6`}>
-          {/* Left Column: Pro Cinema Player + Notices + Meta + Actions + Description */}
-          <div className={`flex-1 min-w-0 ${isTheater ? 'w-full' : ''}`}>
-            <div
-              className={`w-full relative ${
-                isTheater ? 'aspect-video max-h-[76vh]' : 'aspect-video'
-              }`}
+      {!isMinimized && (
+        <div className="sticky top-0 z-30 h-12 px-3 sm:px-6 flex items-center justify-between bg-[var(--lt-bg)]/95 backdrop-blur-md border-b border-[var(--lt-outline-var)]/60">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => handleMinimizeAction(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full hover:bg-[var(--lt-surface-high)] text-sm font-medium text-[var(--lt-on-bg)]"
             >
-              {renderViewport(false)}
+              <ChevronDown className="w-5 h-5" />
+              <span className="hidden sm:inline">Minimize</span>
+            </button>
+            <span className="text-xs text-[var(--lt-on-surface-var)] truncate hidden md:inline">
+              {video.title}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={cycleEngine}
+              title="Switch playback engine"
+              className="px-2.5 py-1 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-[11px] font-semibold text-[var(--lt-on-bg)] whitespace-nowrap"
+            >
+              {engineBadge}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsTheater((t) => !t)}
+              title="Theater mode (T)"
+              className="hidden lg:flex w-8 h-8 rounded-full items-center justify-center hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
+            >
+              <RectangleHorizontal className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsPopup(true);
+                handleMinimizeAction(true);
+              }}
+              title="Floating popup player"
+              className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
+            >
+              <PictureInPicture2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              title="Fullscreen (F)"
+              className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
+            >
+              {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close player"
+              className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Layout (NEVER changes parent depth of CinemaPlayer!) */}
+      <div
+        className={
+          isMinimized
+            ? isPopup
+              ? 'relative flex flex-col'
+              : 'relative flex flex-row md:flex-col items-center md:items-stretch'
+            : 'max-w-[1680px] mx-auto px-0 lg:px-6 pt-0 lg:pt-5 pb-16'
+        }
+      >
+        <div
+          className={
+            isMinimized
+              ? isPopup
+                ? 'w-full'
+                : 'w-[122px] sm:w-[136px] md:w-full shrink-0'
+              : `flex flex-col ${isTheater ? '' : 'lg:flex-row'} gap-6`
+          }
+        >
+          {/* Left Column: Persistent Pro Cinema Player + Watch Details */}
+          <div className={isMinimized ? 'w-full' : `flex-1 min-w-0 ${isTheater ? 'w-full' : ''}`}>
+            <div
+              className={
+                isMinimized
+                  ? 'w-full relative aspect-video bg-black group'
+                  : `w-full relative ${isTheater ? 'aspect-video max-h-[76vh]' : 'aspect-video'}`
+              }
+            >
+              {renderViewport(isMinimized)}
+
+              {/* YouTube Miniplayer & Popup Hover Controls Overlay */}
+              {isMinimized && (
+                <div
+                  onClick={() => {
+                    if (!isPopup) {
+                      handleMinimizeAction(false);
+                    }
+                  }}
+                  className={`absolute inset-0 z-20 flex flex-col justify-between transition-opacity duration-150 ${
+                    isPopup
+                      ? 'bg-gradient-to-b from-black/55 via-transparent to-black/60 opacity-0 group-hover:opacity-100'
+                      : 'cursor-pointer bg-black/0 md:group-hover:bg-black/45 opacity-0 md:group-hover:opacity-100'
+                  } ${!isPlaying ? 'md:opacity-100 md:bg-black/40' : ''}`}
+                >
+                  {/* Top action row (desktop hover or draggable popup handle) */}
+                  <div
+                    onPointerDown={
+                      isPopup
+                        ? (e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                            dragRef.current = {
+                              startX: e.clientX,
+                              startY: e.clientY,
+                              origX: popupPos.x,
+                              origY: popupPos.y
+                            };
+                          }
+                        : undefined
+                    }
+                    onPointerMove={
+                      isPopup
+                        ? (e) => {
+                            if (!dragRef.current) return;
+                            const dx = dragRef.current.startX - e.clientX;
+                            const dy = dragRef.current.startY - e.clientY;
+                            setPopupPos({
+                              x: Math.max(8, Math.min(window.innerWidth - 340, dragRef.current.origX + dx)),
+                              y: Math.max(8, Math.min(window.innerHeight - 240, dragRef.current.origY + dy))
+                            });
+                          }
+                        : undefined
+                    }
+                    onPointerUp={
+                      isPopup
+                        ? () => {
+                            dragRef.current = null;
+                          }
+                        : undefined
+                    }
+                    className={`hidden md:flex items-center justify-between p-2 ${isPopup ? 'cursor-move' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsPopup(false);
+                        handleMinimizeAction(false);
+                      }}
+                      title="Expand (full player)"
+                      aria-label="Expand player"
+                      className="w-8 h-8 rounded-full bg-black/65 hover:bg-black/85 text-white flex items-center justify-center backdrop-blur-sm transition-colors"
+                    >
+                      <Maximize className="w-4 h-4" />
+                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {!isPopup ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setIsPopup(true);
+                          }}
+                          title="Detach draggable popup"
+                          aria-label="Floating popup player"
+                          className="w-8 h-8 rounded-full bg-black/65 hover:bg-black/85 text-white flex items-center justify-center backdrop-blur-sm transition-colors"
+                        >
+                          <PictureInPicture2 className="w-4 h-4" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setIsPopup(false);
+                          }}
+                          title="Dock to corner"
+                          aria-label="Dock miniplayer"
+                          className="w-8 h-8 rounded-full bg-black/65 hover:bg-black/85 text-white flex items-center justify-center backdrop-blur-sm transition-colors"
+                        >
+                          <Minimize className="w-4 h-4" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setIsPopup(false);
+                          onClose();
+                        }}
+                        title="Close player"
+                        aria-label="Close player"
+                        className="w-8 h-8 rounded-full bg-black/65 hover:bg-black/85 text-white flex items-center justify-center backdrop-blur-sm transition-colors"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Center Play/Pause button on desktop hover */}
+                  <div className="hidden md:flex flex-1 items-center justify-center pointer-events-none">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        togglePlayPause();
+                      }}
+                      aria-label={isPlaying ? 'Pause' : 'Play'}
+                      className="pointer-events-auto w-12 h-12 rounded-full bg-black/70 hover:bg-black/90 text-white flex items-center justify-center backdrop-blur-sm ring-1 ring-white/20 transition-transform hover:scale-105"
+                    >
+                      {isPlaying ? (
+                        <Pause className="w-5 h-5 fill-white" />
+                      ) : (
+                        <Play className="w-5 h-5 fill-white ml-0.5" />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Bottom spacing */}
+                  <div className="h-3" />
+                </div>
+              )}
+
+              {/* Interactive YouTube-red progress bar flush on bottom edge of desktop miniplayer / popup */}
+              {isMinimized && (
+                <div
+                  onClick={handleMiniSeek}
+                  title="Seek"
+                  className={`${
+                    isPopup ? 'block' : 'hidden md:block'
+                  } absolute bottom-0 inset-x-0 z-30 h-[3px] group-hover:h-[5px] bg-white/25 cursor-pointer transition-all`}
+                >
+                  <div
+                    className="h-full bg-[#FF0033] transition-all duration-200"
+                    style={{ width: `${miniProgressPct}%` }}
+                  />
+                </div>
+              )}
             </div>
 
             {/* SponsorBlock Skip Notice */}
-            {skippedNotice && (
+            {!isMinimized && skippedNotice && (
               <div className="mx-3 lg:mx-0 mt-3 flex items-center justify-between gap-3 px-4 py-2 rounded-xl bg-[var(--lt-tertiary-container)] text-[var(--lt-on-tertiary-container)] text-xs sm:text-sm">
                 <span>
                   Skipped{' '}
@@ -1732,7 +1758,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               </div>
             )}
 
-            {nativeErrorHint && (
+            {!isMinimized && nativeErrorHint && (
               <div className="mx-3 lg:mx-0 mt-3 px-4 py-2 rounded-xl bg-[var(--lt-surface-high)] text-xs text-[var(--lt-on-surface-var)] flex items-center justify-between gap-3">
                 <span>{nativeErrorHint}</span>
                 <button
@@ -1746,6 +1772,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
             )}
 
             {/* Title & Channel & Action Bar */}
+            {!isMinimized && (
             <div className="px-4 lg:px-0 pt-3.5">
               <h1 className="text-lg sm:text-xl font-display font-bold leading-snug text-[var(--lt-on-bg)]">
                 {streamDetails?.title || video.title}
@@ -1757,7 +1784,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
                     type="button"
                     onClick={() => {
                       if (channelId) {
-                        onMinimize(true);
+                        handleMinimizeAction(true);
                         onOpenChannel(channelId, channelName, channelAvatar);
                       }
                     }}
@@ -1770,7 +1797,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
                       type="button"
                       onClick={() => {
                         if (channelId) {
-                          onMinimize(true);
+                          handleMinimizeAction(true);
                           onOpenChannel(channelId, channelName, channelAvatar);
                         }
                       }}
@@ -1938,10 +1965,25 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* YouTube Comments Section */}
+              <CommentsSection
+                videoId={video.id}
+                onSeek={(sec) => {
+                  seekToSeconds(sec);
+                  watchScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onOpenChannel={(cid, cname, cavatar) => {
+                  handleMinimizeAction(true);
+                  onOpenChannel(cid, cname, cavatar);
+                }}
+              />
             </div>
+            )}
           </div>
 
           {/* Right Column: Up Next */}
+          {!isMinimized && (
           <aside className={`${isTheater ? 'w-full' : 'lg:w-[390px] xl:w-[420px] shrink-0'} px-4 lg:px-0`}>
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-base font-display font-bold text-[var(--lt-on-bg)]">Up next</h2>
@@ -1976,11 +2018,111 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               </div>
             )}
           </aside>
+          )}
         </div>
+
+        {/* YouTube Miniplayer / Popup Compact Footer Bar */}
+        {isMinimized && (
+          <div
+            onClick={() => {
+              if (!isPopup) handleMinimizeAction(false);
+            }}
+            className={`flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2 px-3 py-2 sm:py-2.5 bg-[var(--lt-surface-high)] ${
+              isPopup ? '' : 'cursor-pointer'
+            }`}
+          >
+            <div
+              onClick={() => {
+                setIsPopup(false);
+                handleMinimizeAction(false);
+              }}
+              className="flex-1 min-w-0 cursor-pointer"
+              title="Click to return to full player"
+            >
+              <div className="text-[12.5px] font-semibold text-[var(--lt-on-bg)] truncate leading-snug">
+                {streamDetails?.title || video.title}
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-[var(--lt-on-surface-var)] truncate">
+                <span className="truncate">{isAudioOnly ? `Audio · ${channelName}` : channelName}</span>
+                {durationSec > 0 && (
+                  <>
+                    <span className="hidden sm:inline" aria-hidden="true">·</span>
+                    <span className="hidden sm:inline font-mono-num shrink-0">
+                      {formatDuration(currentSec)} / {formatDuration(durationSec)}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                togglePlayPause();
+              }}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              title={isPlaying ? 'Pause' : 'Play'}
+              className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-highest)] text-[var(--lt-on-bg)] shrink-0"
+            >
+              {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                playNextTrack();
+              }}
+              aria-label="Next video"
+              title="Next"
+              className="hidden sm:flex w-8 h-8 rounded-full items-center justify-center hover:bg-[var(--lt-surface-highest)] text-[var(--lt-on-bg)] shrink-0"
+            >
+              <SkipForward className="w-4 h-4" />
+            </button>
+            {isPopup && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsPopup(false);
+                  handleMinimizeAction(false);
+                }}
+                aria-label="Expand player"
+                title="Expand"
+                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-highest)] text-[var(--lt-on-bg)] shrink-0"
+              >
+                <Maximize className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsPopup(false);
+                onClose();
+              }}
+              aria-label="Close player"
+              title="Close"
+              className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-highest)] text-[var(--lt-on-bg)] shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Mobile Docked Miniplayer edge-to-edge thin red progress bar */}
+        {isMinimized && !isPopup && (
+          <div className="md:hidden absolute bottom-0 inset-x-0 h-[2px] bg-[var(--lt-surface-highest)] pointer-events-none">
+            <div
+              className="h-full bg-[#FF0033] transition-all duration-200"
+              style={{ width: `${miniProgressPct}%` }}
+            />
+          </div>
+        )}
       </div>
 
       {/* Quality & Player Engine Modal */}
-      {showQualityModal && (
+      {!isMinimized && showQualityModal && (
         <Modal title="Quality & Player Engine" onClose={() => setShowQualityModal(false)}>
           <div className="space-y-2 max-h-80 overflow-y-auto lt-scrollbar pr-1">
             <button

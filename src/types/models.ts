@@ -321,3 +321,32 @@ export interface SkippedSegmentNotice {
   segment: SponsorSegment;
   returnPositionMs: number;
 }
+
+export interface VideoComment {
+  id: string;
+  authorName: string;
+  authorChannelId: string;
+  authorAvatarUrl: string;
+  isVerified: boolean;
+  isCreator: boolean;
+  isPinned: boolean;
+  isHearted: boolean;
+  heartTooltip?: string;
+  text: string;
+  publishedText: string;
+  likeCountText: string;
+  replyCountText: string;
+  replyContinuation: string | null;
+}
+
+export interface CommentsResponse {
+  comments: VideoComment[];
+  commentCountText: string;
+  nextContinuation: string | null;
+  disabled: boolean;
+  sortTokens?: {
+    top?: string | null;
+    newest?: string | null;
+  };
+}
+

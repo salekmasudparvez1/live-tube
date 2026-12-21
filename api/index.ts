@@ -1956,6 +1956,260 @@ export function createApiApp() {
     });
   });
 
+  const parseCommentsResponse = (cj: any) => {
+    const entityMap = new Map<string, any>();
+    const toolbarStateMap = new Map<string, any>();
+    const surfaceMap = new Map<string, any>();
+    const muts = cj?.frameworkUpdates?.entityBatchUpdate?.mutations;
+    if (Array.isArray(muts)) {
+      for (const m of muts) {
+        const key = m?.entityKey;
+        const p = m?.payload;
+        if (!key || !p) continue;
+        if (p.commentEntityPayload) entityMap.set(key, p.commentEntityPayload);
+        else if (p.engagementToolbarStateEntityPayload) toolbarStateMap.set(key, p.engagementToolbarStateEntityPayload);
+        else if (p.commentSurfaceEntityPayload) surfaceMap.set(key, p.commentSurfaceEntityPayload);
+      }
+    }
+
+    const endpoints = Array.isArray(cj?.onResponseReceivedEndpoints) ? cj.onResponseReceivedEndpoints : [];
+    let commentCountText = '';
+    const sortTokens: { top?: string | null; newest?: string | null } = {};
+    const rawItems: any[] = [];
+
+    for (const ep of endpoints) {
+      const items =
+        ep?.reloadContinuationItemsCommand?.continuationItems ||
+        ep?.appendContinuationItemsAction?.continuationItems;
+      if (!Array.isArray(items)) continue;
+      for (const item of items) {
+        if (item?.commentsHeaderRenderer) {
+          const hdr = item.commentsHeaderRenderer;
+          commentCountText = extractText(hdr?.countText) || extractText(hdr?.commentsCount) || commentCountText;
+          const menuItems = hdr?.sortMenu?.sortFilterSubMenuRenderer?.subMenuItems;
+          if (Array.isArray(menuItems)) {
+            for (const mi of menuItems) {
+              const title = String(mi?.title || '').toLowerCase();
+              const tok = mi?.serviceEndpoint?.continuationCommand?.token || null;
+              if (tok && title.includes('top')) sortTokens.top = tok;
+              if (tok && title.includes('newest')) sortTokens.newest = tok;
+            }
+          }
+        } else {
+          rawItems.push(item);
+        }
+      }
+    }
+
+    let nextContinuation: string | null = null;
+    const comments: any[] = [];
+    const seen = new Set<string>();
+
+    const pushCommentFromEntity = (vm: any, replyContinuation: string | null, pinnedText = '') => {
+      const entity = entityMap.get(vm?.commentKey);
+      if (!entity) return;
+      const id = String(entity?.properties?.commentId || vm?.commentId || '');
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      const tState = toolbarStateMap.get(entity?.properties?.toolbarStateKey || vm?.toolbarStateKey);
+      const surface = surfaceMap.get(vm?.commentSurfaceKey);
+      const author = entity?.author || {};
+      const toolbar = entity?.toolbar || {};
+      const likeText = String(toolbar?.likeCountNotliked || toolbar?.likeCountLiked || '').trim();
+      const replyText = String(toolbar?.replyCount || '').trim();
+      const isHearted = tState?.heartState === 'TOOLBAR_HEART_STATE_HEARTED';
+      const isPinned = Boolean(pinnedText || surface?.pinnedText);
+      comments.push({
+        id,
+        authorName: String(author?.displayName || 'YouTube User'),
+        authorChannelId: String(author?.channelId || ''),
+        authorAvatarUrl: normalizeUrl(String(author?.avatarThumbnailUrl || '')),
+        isVerified: Boolean(author?.isVerified || author?.isArtist),
+        isCreator: Boolean(author?.isCreator),
+        isPinned,
+        isHearted,
+        heartTooltip: isHearted ? String(toolbar?.heartActiveTooltip || 'Hearted by creator') : '',
+        text: String(entity?.properties?.content?.content || ''),
+        publishedText: String(entity?.properties?.publishedTime || ''),
+        likeCountText: likeText === '0' ? '' : likeText,
+        replyCountText: replyText === '0' ? '' : replyText,
+        replyContinuation
+      });
+    };
+
+    const pushLegacyComment = (r: any, replyContinuation: string | null) => {
+      const id = String(r?.commentId || '');
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      const thumbs = r?.authorThumbnail?.thumbnails;
+      const avatar = Array.isArray(thumbs) && thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url || '' : '';
+      const likeText = extractText(r?.voteCount) || '';
+      const replyCount = typeof r?.replyCount === 'number' && r.replyCount > 0 ? String(r.replyCount) : '';
+      comments.push({
+        id,
+        authorName: extractText(r?.authorText) || 'YouTube User',
+        authorChannelId: String(r?.authorEndpoint?.browseEndpoint?.browseId || ''),
+        authorAvatarUrl: normalizeUrl(avatar),
+        isVerified: Boolean(r?.authorCommentBadge?.authorCommentBadgeRenderer?.icon?.iconType?.includes('CHECK')),
+        isCreator: Boolean(r?.authorIsChannelOwner),
+        isPinned: Boolean(r?.pinnedCommentBadge),
+        isHearted: Boolean(r?.actionButtons?.commentActionButtonsRenderer?.creatorHeart?.creatorHeartRenderer?.isHearted),
+        heartTooltip: '',
+        text: extractText(r?.contentText) || '',
+        publishedText: extractText(r?.publishedTimeText) || '',
+        likeCountText: likeText === '0' ? '' : likeText,
+        replyCountText: replyCount,
+        replyContinuation
+      });
+    };
+
+    for (const item of rawItems) {
+      if (item?.continuationItemRenderer) {
+        const tok =
+          item.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token ||
+          item.continuationItemRenderer?.button?.buttonRenderer?.command?.continuationCommand?.token ||
+          null;
+        if (tok && !nextContinuation) nextContinuation = tok;
+        continue;
+      }
+      if (item?.commentThreadRenderer) {
+        const th = item.commentThreadRenderer;
+        const repContents = th?.replies?.commentRepliesRenderer?.contents;
+        let replyCont: string | null = null;
+        if (Array.isArray(repContents)) {
+          for (const rc of repContents) {
+            const tok = rc?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+            if (tok) {
+              replyCont = tok;
+              break;
+            }
+          }
+        }
+        const pinnedText = extractText(th?.comment?.commentRenderer?.pinnedCommentBadge?.pinnedCommentBadgeRenderer?.label) || '';
+        if (th?.commentViewModel?.commentViewModel) {
+          pushCommentFromEntity(th.commentViewModel.commentViewModel, replyCont, pinnedText);
+        } else if (th?.comment?.commentRenderer) {
+          pushLegacyComment(th.comment.commentRenderer, replyCont);
+        }
+        continue;
+      }
+      if (item?.commentViewModel) {
+        const vm = item.commentViewModel?.commentViewModel || item.commentViewModel;
+        pushCommentFromEntity(vm, null);
+      } else if (item?.commentRenderer) {
+        pushLegacyComment(item.commentRenderer, null);
+      }
+    }
+
+    return { comments, commentCountText, nextContinuation, sortTokens };
+  };
+
+  const postInnerTubeNext = async (payload: Record<string, any>) => {
+    const res = await fetchWithTimeout(
+      'https://www.youtube.com/youtubei/v1/next?prettyPrint=false',
+      {
+        method: 'POST',
+        headers: webHeaders(),
+        body: JSON.stringify({
+          context: {
+            client: {
+              clientName: 'WEB',
+              clientVersion: WEB_CLIENT_VERSION,
+              hl: 'en',
+              gl: 'US'
+            }
+          },
+          ...payload
+        })
+      },
+      7500
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  };
+
+  app.get('/api/comments/:videoId', async (req, res) => {
+    const videoId = String(req.params.videoId || '').trim();
+    const sort = String(req.query.sort || 'top').toLowerCase() === 'newest' ? 'newest' : 'top';
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      return res.status(400).json({ error: 'Invalid video ID' });
+    }
+    try {
+      const next = await postInnerTubeNext({ videoId });
+      const sections = next?.contents?.twoColumnWatchNextResults?.results?.results?.contents || [];
+      let token: string | null = null;
+      let disabled = false;
+
+      for (const s of sections) {
+        const isr = s?.itemSectionRenderer;
+        if (!isr) continue;
+        const isComments =
+          isr.targetId === 'comments-section' ||
+          isr.sectionIdentifier === 'comment-item-section';
+        if (!isComments) continue;
+        const items = isr.contents || [];
+        for (const it of items) {
+          if (it?.messageRenderer && /turned off|disabled/i.test(JSON.stringify(it.messageRenderer))) {
+            disabled = true;
+          }
+          const t = it?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+          if (t) token = t;
+        }
+      }
+
+      if (!token) {
+        return res.json({
+          comments: [],
+          commentCountText: disabled ? 'Comments are turned off' : '',
+          nextContinuation: null,
+          disabled
+        });
+      }
+
+      const firstPage = await postInnerTubeNext({ continuation: token });
+      let parsed = parseCommentsResponse(firstPage);
+
+      if (sort === 'newest' && parsed.sortTokens.newest) {
+        const newestPage = await postInnerTubeNext({ continuation: parsed.sortTokens.newest });
+        const newestParsed = parseCommentsResponse(newestPage);
+        parsed = {
+          ...newestParsed,
+          commentCountText: newestParsed.commentCountText || parsed.commentCountText,
+          sortTokens: parsed.sortTokens
+        };
+      }
+
+      return res.json({
+        comments: parsed.comments,
+        commentCountText: parsed.commentCountText,
+        nextContinuation: parsed.nextContinuation,
+        disabled: false,
+        sortTokens: parsed.sortTokens
+      });
+    } catch {
+      return res.status(502).json({ error: 'Unable to load comments right now.' });
+    }
+  });
+
+  app.post('/api/comments/continuation', async (req, res) => {
+    const continuation = String(req.body?.continuation || '').trim();
+    if (!continuation || continuation.length > 10000) {
+      return res.status(400).json({ error: 'Invalid continuation token' });
+    }
+    try {
+      const page = await postInnerTubeNext({ continuation });
+      const parsed = parseCommentsResponse(page);
+      return res.json({
+        comments: parsed.comments,
+        commentCountText: parsed.commentCountText,
+        nextContinuation: parsed.nextContinuation,
+        disabled: false
+      });
+    } catch {
+      return res.status(502).json({ error: 'Unable to load more comments.' });
+    }
+  });
+
   app.get('/api/channel/:channelId', async (req, res) => {
     const channelId = String(req.params.channelId || '').trim();
     const tab = String(req.query.tab || 'videos').toLowerCase();

@@ -1,6 +1,7 @@
 import {
   AudioStreamOption,
   ChannelInfo,
+  CommentsResponse,
   DEFAULT_PIPED_INSTANCES,
   DirectInputResolution,
   DownloadEntity,
@@ -686,3 +687,32 @@ export async function apiRunDiagnostics(instance: string): Promise<{
   if (!r.ok) throw new Error('Diagnostics failed');
   return r.json();
 }
+
+export async function apiFetchComments(
+  videoId: string,
+  sort: 'top' | 'newest' = 'top'
+): Promise<CommentsResponse> {
+  const params = new URLSearchParams({ sort });
+  const r = await fetch(`/api/comments/${encodeURIComponent(videoId)}?${params.toString()}`);
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    throw new Error(err.error || 'Unable to load comments');
+  }
+  return (await r.json()) as CommentsResponse;
+}
+
+export async function apiFetchCommentsContinuation(
+  continuation: string
+): Promise<CommentsResponse> {
+  const r = await fetch('/api/comments/continuation', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ continuation })
+  });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    throw new Error(err.error || 'Unable to load more comments');
+  }
+  return (await r.json()) as CommentsResponse;
+}
+

@@ -600,68 +600,95 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
               src={video.thumbnailUrl}
               alt={video.title}
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover opacity-45 blur-xl scale-110"
+              className={`w-full h-full object-cover ${
+                isCompactPopup ? 'opacity-70 scale-105' : 'opacity-45 blur-xl scale-110'
+              }`}
             />
-            <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_38%,rgba(255,0,51,0.16),transparent_55%),linear-gradient(to_top,rgba(6,6,8,0.95),rgba(6,6,8,0.5)_55%,rgba(6,6,8,0.4))]" />
-            <div className="relative z-10 flex flex-col items-center text-white px-5 text-center max-w-md pb-12">
-              <div className="relative mb-4">
-                <img
-                  src={video.thumbnailUrl}
-                  alt={video.title}
-                  referrerPolicy="no-referrer"
-                  className="w-36 sm:w-44 aspect-video rounded-xl object-cover shadow-2xl ring-1 ring-white/20"
-                />
-                <div className="absolute -bottom-2 -right-2 w-8 h-8 rounded-full bg-black/75 backdrop-blur-md ring-1 ring-white/20 flex items-center justify-center">
-                  <Headphones className="w-4 h-4 text-[var(--lt-primary)]" />
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_38%,rgba(255,0,51,0.18),transparent_58%),linear-gradient(to_top,rgba(6,6,8,0.88),rgba(6,6,8,0.35)_55%,rgba(6,6,8,0.3))]" />
+            {isCompactPopup ? (
+              <div className="relative z-10 flex items-center gap-2 px-2.5 py-1.5 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15">
+                <Headphones className="w-3.5 h-3.5 text-[var(--lt-primary)] shrink-0" />
+                <div className="flex items-end justify-center gap-0.5 h-3.5" aria-hidden="true">
+                  {EQ_BARS.slice(0, 4).map((bar, idx) => (
+                    <span
+                      key={idx}
+                      className={`w-0.5 rounded-full bg-white/90 transition-opacity ${
+                        isPlaying ? 'lt-eq-bar opacity-95' : 'h-1 opacity-40'
+                      }`}
+                      style={
+                        isPlaying
+                          ? {
+                              height: bar.height,
+                              animationDelay: bar.delay,
+                              animationDuration: bar.duration
+                            }
+                          : undefined
+                      }
+                    />
+                  ))}
                 </div>
               </div>
-
-              {/* Animated Studio Equalizer */}
-              <div className="flex items-end justify-center gap-1 h-6 mb-3" aria-hidden="true">
-                {EQ_BARS.map((bar, idx) => (
-                  <span
-                    key={idx}
-                    className={`w-1 rounded-full bg-white/85 transition-opacity ${
-                      isPlaying ? 'lt-eq-bar opacity-95' : 'h-1 opacity-35'
-                    }`}
-                    style={
-                      isPlaying
-                        ? {
-                            height: bar.height,
-                            animationDelay: bar.delay,
-                            animationDuration: bar.duration
-                          }
-                        : undefined
-                    }
+            ) : (
+              <div className="relative z-10 flex flex-col items-center text-white px-5 text-center max-w-md pb-12">
+                <div className="relative mb-4">
+                  <img
+                    src={video.thumbnailUrl}
+                    alt={video.title}
+                    referrerPolicy="no-referrer"
+                    className="w-36 sm:w-44 aspect-video rounded-xl object-cover shadow-2xl ring-1 ring-white/20"
                   />
-                ))}
-              </div>
+                  <div className="absolute -bottom-2 -right-2 w-8 h-8 rounded-full bg-black/75 backdrop-blur-md ring-1 ring-white/20 flex items-center justify-center">
+                    <Headphones className="w-4 h-4 text-[var(--lt-primary)]" />
+                  </div>
+                </div>
 
-              <div className="text-sm sm:text-base font-display font-bold tracking-tight line-clamp-1">
-                {video.title}
-              </div>
-              <div className="text-xs text-white/65 mt-1 flex items-center gap-1.5">
-                <span>{channelName}</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {offlineMediaUrl
-                    ? offlineFormatLabel || 'Offline Audio'
-                    : useNativeAudioHost
-                    ? 'Lock-Screen Audio'
-                    : 'Embed Audio'}
-                </span>
-              </div>
+                {/* Animated Studio Equalizer */}
+                <div className="flex items-end justify-center gap-1 h-6 mb-3" aria-hidden="true">
+                  {EQ_BARS.map((bar, idx) => (
+                    <span
+                      key={idx}
+                      className={`w-1 rounded-full bg-white/85 transition-opacity ${
+                        isPlaying ? 'lt-eq-bar opacity-95' : 'h-1 opacity-35'
+                      }`}
+                      style={
+                        isPlaying
+                          ? {
+                              height: bar.height,
+                              animationDelay: bar.delay,
+                              animationDuration: bar.duration
+                            }
+                          : undefined
+                      }
+                    />
+                  ))}
+                </div>
 
-              {!isCompactPopup && !useNativeAudioHost && (
-                <button
-                  type="button"
-                  onClick={onRetryDirectAudio}
-                  className="mt-4 px-4 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-medium text-white backdrop-blur-md transition-colors"
-                >
-                  Retry direct audio
-                </button>
-              )}
-            </div>
+                <div className="text-sm sm:text-base font-display font-bold tracking-tight line-clamp-1">
+                  {video.title}
+                </div>
+                <div className="text-xs text-white/65 mt-1 flex items-center gap-1.5">
+                  <span>{channelName}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {offlineMediaUrl
+                      ? offlineFormatLabel || 'Offline Audio'
+                      : useNativeAudioHost
+                      ? 'Lock-Screen Audio'
+                      : 'Embed Audio'}
+                  </span>
+                </div>
+
+                {!useNativeAudioHost && (
+                  <button
+                    type="button"
+                    onClick={onRetryDirectAudio}
+                    className="mt-4 px-4 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-medium text-white backdrop-blur-md transition-colors"
+                  >
+                    Retry direct audio
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ) : engineMode === 'HTML5_NATIVE' && nativeVideoSrc ? (
           /* === TIER 1: NATIVE HTML5 HD / DUAL-TRACK STAGE (ZERO YOUTUBE UI) === */

@@ -72,6 +72,7 @@ import { AuthView } from './components/AuthView';
 import { PlayerOverlay } from './components/PlayerOverlay';
 import { ChannelAvatar } from './components/VideoCard';
 import { ApkDownloadModal } from './components/ApkDownloadModal';
+import { WELCOME_GUIDE_STORAGE_KEY, WelcomeGuideModal } from './components/WelcomeGuideModal';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { YouTubeSearchBar } from './components/YouTubeSearchBar';
 import {
@@ -132,6 +133,13 @@ export function App() {
     return window.innerWidth >= 1200;
   });
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [showWelcomeModal, setShowWelcomeModal] = useState<boolean>(() => {
+    try {
+      return !window.localStorage.getItem(WELCOME_GUIDE_STORAGE_KEY);
+    } catch {
+      return false;
+    }
+  });
 
   // Home feed state
   const [homeCategory, setHomeCategory] = useState<HomeCategory>('ALL');
@@ -1822,6 +1830,28 @@ export function App() {
         open={showApkModal}
         onClose={() => setShowApkModal(false)}
         onCopyToast={showToast}
+      />
+
+      {/* First-Time Bangla Welcome Guide Modal */}
+      <WelcomeGuideModal
+        open={showWelcomeModal}
+        onClose={() => {
+          try {
+            window.localStorage.setItem(WELCOME_GUIDE_STORAGE_KEY, '1');
+          } catch {
+            // ignore storage errors
+          }
+          setShowWelcomeModal(false);
+        }}
+        onFindChannel={() => {
+          try {
+            window.localStorage.setItem(WELCOME_GUIDE_STORAGE_KEY, '1');
+          } catch {
+            // ignore storage errors
+          }
+          setShowWelcomeModal(false);
+          navigateTo('search');
+        }}
       />
 
       {/* YouTube-style Floating Back to Top Button */}
