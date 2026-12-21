@@ -13,6 +13,7 @@ interface HomeViewProps {
   videos: VideoItem[];
   subscriptions?: SubscriptionEntity[];
   subscribedVideos?: VideoItem[];
+  personalizedTopics?: string[];
   isLoadingSubscriptions?: boolean;
   watchProgressByVideoId?: Record<string, number>;
   isLoading: boolean;
@@ -36,6 +37,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   videos,
   subscriptions = [],
   subscribedVideos = [],
+  personalizedTopics = [],
   isLoadingSubscriptions = false,
   watchProgressByVideoId,
   isLoading,
@@ -275,6 +277,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
             <div className="mt-8 border-t border-[var(--lt-outline-var)]/70" />
           </section>
+        )}
+
+        {uniqueVideos.length > 0 && personalizedTopics.length > 0 && selectedCategory === 'ALL' && (
+          <div className="mb-4">
+            <h2 className="text-lg font-bold text-[var(--lt-on-bg)] leading-tight">
+              Recommended for you
+            </h2>
+            <p className="text-xs text-[var(--lt-on-surface-var)] mt-0.5 truncate">
+              Based on what you watch · {personalizedTopics.join(', ')}
+            </p>
+          </div>
         )}
 
         {uniqueVideos.length === 0 && isLoading ? (

@@ -44,6 +44,7 @@ import {
   LibrarySnapshot,
   apiFetchChannel,
   apiFetchFeed,
+  apiFetchPersonalizedFeed,
   apiFetchSponsorSegments,
   apiFetchStreamDetails,
   apiFetchSubscriptionFeed,
@@ -148,7 +149,9 @@ export function App() {
   const [homeLoadingMore, setHomeLoadingMore] = useState(false);
   const [homeContinuation, setHomeContinuation] = useState<string | null>(null);
   const [homeError, setHomeError] = useState<string | null>(null);
+  const [homeTopics, setHomeTopics] = useState<string[]>([]);
   const homeCacheRef = useRef<Partial<Record<HomeCategory, { videos: VideoItem[]; continuationToken: string | null }>>>({});
+  const personalizedSigRef = useRef<string>('');
 
   // Subscriptions feed state
   const [subFeedVideos, setSubFeedVideos] = useState<VideoItem[]>([]);
@@ -274,19 +277,59 @@ export function App() {
     return () => window.removeEventListener('scroll', onScroll);
   }, [headerSearchFocused]);
 
-  // Load home feed per category with in-memory cache + continuation pagination
+  // Load home feed: YouTube-style personalized (Subscriptions FIRST + watch-history taste) on ALL
   const loadHomeFeed = useCallback(
     async (category: HomeCategory, force = false) => {
+      const hasSignals =
+        subscriptions.length > 0 || watchHistory.length > 0 || searchHistory.length > 0;
+      const shouldPersonalize = category === 'ALL' && hasSignals;
+      const sig = `${subscriptions.map((s) => s.channelId).join(',')}|${watchHistory
+        .slice(0, 8)
+        .map((w) => w.videoId)
+        .join(',')}|${searchHistory
+        .slice(0, 4)
+        .map((s) => s.query)
+        .join(',')}`;
+
       const cached = homeCacheRef.current[category];
-      if (!force && cached?.videos.length) {
+      const cacheFresh =
+        !force &&
+        cached !== undefined &&
+        (shouldPersonalize ? personalizedSigRef.current === sig : cached.videos.length > 0);
+      if (cacheFresh) {
         setHomeVideos(cached.videos);
         setHomeContinuation(cached.continuationToken);
         setHomeError(null);
         return;
       }
+
       setHomeLoading(true);
       setHomeError(null);
       try {
+        if (shouldPersonalize) {
+          const p = await apiFetchPersonalizedFeed(subscriptions, watchHistory, searchHistory);
+          if (p.subscribedVideos.length > 0) {
+            setSubFeedVideos(p.subscribedVideos);
+          }
+          setHomeTopics(p.topics || []);
+          personalizedSigRef.current = sig;
+          if (p.videos.length > 0) {
+            const entry = { videos: p.videos, continuationToken: null };
+            homeCacheRef.current[category] = entry;
+            setHomeVideos(p.videos);
+            setHomeContinuation(null);
+            return;
+          }
+          // Only fall back to category feed if user has neither matched discovery nor subscribed uploads
+          if (p.subscribedVideos.length > 0) {
+            homeCacheRef.current[category] = { videos: [], continuationToken: null };
+            setHomeVideos([]);
+            setHomeContinuation(null);
+            return;
+          }
+        } else {
+          setHomeTopics([]);
+        }
         const page = await apiFetchFeed(category, settings.apiInstanceUrl, force);
         homeCacheRef.current[category] = page;
         setHomeVideos(page.videos);
@@ -297,7 +340,7 @@ export function App() {
         setHomeLoading(false);
       }
     },
-    [settings.apiInstanceUrl]
+    [settings.apiInstanceUrl, subscriptions, watchHistory, searchHistory]
   );
 
   const loadMoreHomeFeed = useCallback(async () => {
@@ -1479,6 +1522,7 @@ export function App() {
               videos={homeVideos}
               subscriptions={subscriptions}
               subscribedVideos={subFeedVideos}
+              personalizedTopics={homeCategory === 'ALL' ? homeTopics : []}
               isLoadingSubscriptions={subLoading}
               watchProgressByVideoId={watchProgressByVideoId}
               isLoading={homeLoading}

@@ -659,12 +659,58 @@ export async function apiFetchSubscriptionFeed(subscriptions: SubscriptionEntity
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      subscriptions: subscriptions.map((s) => ({ channelId: s.channelId, avatarUrl: s.avatarUrl }))
+      subscriptions: subscriptions.map((s) => ({
+        channelId: s.channelId,
+        name: s.name,
+        avatarUrl: s.avatarUrl
+      }))
     })
   });
   if (!r.ok) throw new Error('Failed to refresh subscriptions');
   const data = await r.json();
   return Array.isArray(data.videos) ? data.videos : [];
+}
+
+export interface PersonalizedFeedResponse {
+  subscribedVideos: VideoItem[];
+  videos: VideoItem[];
+  topics: string[];
+  hasPersonalization: boolean;
+}
+
+export async function apiFetchPersonalizedFeed(
+  subscriptions: SubscriptionEntity[],
+  watchHistory: WatchHistoryEntity[],
+  searchHistory: SearchHistoryEntity[],
+  excludeIds: string[] = []
+): Promise<PersonalizedFeedResponse> {
+  const r = await fetch('/api/feed/personalized', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      subscriptions: subscriptions.slice(0, 40).map((s) => ({
+        channelId: s.channelId,
+        name: s.name,
+        avatarUrl: s.avatarUrl
+      })),
+      watchHistory: watchHistory.slice(0, 30).map((w) => ({
+        videoId: w.videoId,
+        title: w.title,
+        channelName: w.channelName,
+        channelId: w.channelId,
+        durationSeconds: w.durationSeconds,
+        positionMs: w.positionMs,
+        watchedAt: w.watchedAt
+      })),
+      searchHistory: searchHistory.slice(0, 12).map((s) => ({
+        query: s.query,
+        searchedAt: s.searchedAt
+      })),
+      excludeIds: excludeIds.slice(0, 100)
+    })
+  });
+  if (!r.ok) throw new Error('Failed to load personalized feed');
+  return (await r.json()) as PersonalizedFeedResponse;
 }
 
 export async function apiFetchSponsorSegments(videoId: string, categories: string[]): Promise<SponsorSegment[]> {

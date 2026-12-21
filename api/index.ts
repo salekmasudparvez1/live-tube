@@ -341,11 +341,16 @@ function parseLockupVideoViewModel(lv: any) {
   const partTexts: string[] = [];
   let channelName = '';
   let channelId = '';
+  let viewCountText = '';
+  let publishedText = '';
+  let isMetaLive = isLive;
+
   if (Array.isArray(metaRows)) {
-    for (const row of metaRows) {
+    metaRows.forEach((row: any, rowIdx: number) => {
       const parts = Array.isArray(row?.metadataParts) ? row.metadataParts : [];
-      for (const part of parts) {
+      parts.forEach((part: any, partIdx: number) => {
         const txt = String(part?.text?.content || '').trim();
+        const a11y = String(part?.accessibilityLabel || '').trim();
         if (txt) partTexts.push(txt);
         const browseId =
           part?.text?.commandRuns?.[0]?.onTap?.innertubeCommand?.browseEndpoint?.browseId || '';
@@ -353,22 +358,33 @@ function parseLockupVideoViewModel(lv: any) {
           channelId = browseId;
           if (txt && !channelName) channelName = txt;
         }
-      }
-    }
+        // In modern related lockupViewModel, row 0 part 0 is the channel name (even without commandRuns)
+        if (
+          rowIdx === 0 &&
+          partIdx === 0 &&
+          metaRows.length >= 2 &&
+          !channelName &&
+          txt &&
+          !/\bviews?\b|\bwatching\b|\bago\b/i.test(txt) &&
+          !/\bviews?\b/i.test(a11y)
+        ) {
+          channelName = txt;
+        }
+        if (/watching/i.test(txt) || /watching/i.test(a11y)) {
+          viewCountText = a11y || txt;
+          isMetaLive = true;
+        } else if (!viewCountText && (/\bviews?\b/i.test(txt) || /\bviews?\b/i.test(a11y))) {
+          viewCountText = /\bviews?\b/i.test(txt) ? txt : a11y;
+        } else if (
+          !publishedText &&
+          (/\bago\b/i.test(txt) || /\bago\b/i.test(a11y) || /streamed|premiered|scheduled/i.test(txt))
+        ) {
+          publishedText = /\bago\b/i.test(a11y) && txt.length <= 8 ? a11y : txt;
+        }
+      });
+    });
   }
-
-  let viewCountText = '';
-  let publishedText = '';
-  for (const txt of partTexts) {
-    if (/watching/i.test(txt)) {
-      viewCountText = txt;
-      isLive = true;
-    } else if (!viewCountText && /\bviews?\b/i.test(txt)) {
-      viewCountText = txt;
-    } else if (!publishedText && (/\bago\b/i.test(txt) || /streamed|premiered|scheduled/i.test(txt))) {
-      publishedText = txt;
-    }
-  }
+  isLive = isMetaLive;
 
   const durationSeconds = durationText ? parseDurationString(durationText) : 0;
   const rawAvatar =
@@ -2364,39 +2380,350 @@ export function createApiApp() {
     return res.status(502).json({ error: 'Unable to load playlist videos right now.' });
   });
 
+  const PERSONALIZATION_STOPWORDS = new Set([
+    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'your', 'you', 'are', 'was', 'were',
+    'have', 'has', 'had', 'not', 'but', 'all', 'can', 'will', 'just', 'more', 'about', 'into',
+    'how', 'what', 'why', 'when', 'where', 'who', 'which', 'out', 'get', 'got', 'one', 'two',
+    'new', 'top', 'best', 'official', 'video', 'videos', 'full', 'episode', 'episodes', 'ep',
+    'part', 'hd', '4k', '8k', 'live', 'stream', 'watch', 'free', 'music', 'song', 'songs',
+    'lyrics', 'audio', 'trailer', 'teaser', 'review', 'vs', 'feat', 'ft', 'shorts', 'short',
+    'reel', 'reels', 'viral', 'trending', 'today', 'latest', 'channel', 'subscribe', 'show',
+    '2023', '2024', '2025', '2026', '2027',
+    'এর', 'এবং', 'করে', 'করা', 'হয়', 'এই', 'ওই', 'সেই', 'একটি', 'জন্য', 'থেকে', 'সাথে', 'নিয়ে',
+    'কি', 'কী', 'না', 'ও', 'আর', 'তো', 'যায়', 'হবে', 'ছিল', 'সব', 'নতুন', 'পর্ব', 'ফুল', 'ভিডিও'
+  ]);
+
+  const tokenizeInterestText = (text: string): string[] => {
+    const cleaned = String(text || '').toLowerCase().replace(/[#|•·\-—–_()[\]{}:;,.!?/\\+"'`~]/g, ' ');
+    const matches = cleaned.match(/\p{L}[\p{L}\p{M}\p{N}']*/gu) || [];
+    return matches.filter((tok) => tok.length >= 2 && !PERSONALIZATION_STOPWORDS.has(tok) && !/^\d+$/.test(tok));
+  };
+
+  const interleaveByChannel = (channelBuckets: any[][], maxTotal = 40): any[] => {
+    const out: any[] = [];
+    const seen = new Set<string>();
+    let round = 0;
+    let added = true;
+    while (added && out.length < maxTotal) {
+      added = false;
+      for (const bucket of channelBuckets) {
+        if (round < bucket.length) {
+          const item = bucket[round];
+          if (item && item.id && !seen.has(item.id) && !item.isShort) {
+            seen.add(item.id);
+            out.push(item);
+            if (out.length >= maxTotal) break;
+          }
+          added = true;
+        }
+      }
+      round += 1;
+    }
+    return out;
+  };
+
+  const fetchSubscribedChannelVideos = async (
+    subs: Array<{ channelId: string; name?: string; avatarUrl?: string }>,
+    maxChannels = 12,
+    perChannel = 6
+  ): Promise<{ buckets: any[][]; flat: any[] }> => {
+    const validSubs = subs
+      .filter((s) => s?.channelId && /^UC[a-zA-Z0-9_-]{18,}$/.test(s.channelId))
+      .slice(0, maxChannels);
+    if (validSubs.length === 0) return { buckets: [], flat: [] };
+
+    const results = await Promise.allSettled(
+      validSubs.map(async (sub) => {
+        try {
+          const info = await fetchChannelFromInnerTube(sub.channelId, 'videos');
+          if (info && Array.isArray(info.videos) && info.videos.length > 0) {
+            return info.videos
+              .filter((v: any) => !v.isShort)
+              .slice(0, perChannel)
+              .map((v: any) => ({
+                ...v,
+                channelId: v.channelId || sub.channelId,
+                channelName: v.channelName || info.name || sub.name || 'YouTube Channel',
+                channelAvatarUrl: v.channelAvatarUrl || info.avatarUrl || sub.avatarUrl || ''
+              }));
+          }
+        } catch {
+          // fallback to non-Short RSS below
+        }
+        try {
+          const rssRes = await fetchWithTimeout(
+            `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(sub.channelId)}`,
+            { headers: { 'User-Agent': DESKTOP_USER_AGENT } },
+            4500
+          );
+          if (!rssRes.ok) return [];
+          return parseRssXml(await rssRes.text(), sub.channelId, sub.avatarUrl || '')
+            .filter((v: any) => !v.isShort)
+            .slice(0, perChannel);
+        } catch {
+          return [];
+        }
+      })
+    );
+
+    const buckets: any[][] = [];
+    for (const r of results) {
+      if (r.status === 'fulfilled' && r.value.length > 0) {
+        buckets.push(r.value);
+      }
+    }
+    return { buckets, flat: interleaveByChannel(buckets, 48) };
+  };
+
   app.post('/api/subscriptions/feed', async (req, res) => {
-    const subs: Array<{ channelId: string; avatarUrl?: string }> = Array.isArray(req.body?.subscriptions)
+    const subs: Array<{ channelId: string; name?: string; avatarUrl?: string }> = Array.isArray(req.body?.subscriptions)
       ? req.body.subscriptions.slice(0, 40)
       : [];
     if (subs.length === 0) return res.json({ videos: [] });
 
-    const results = await Promise.allSettled(
-      subs.map(async (sub) => {
-        if (!sub?.channelId || !/^UC[a-zA-Z0-9_-]{18,}$/.test(sub.channelId)) return [];
-        const rssRes = await fetchWithTimeout(
-          `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(sub.channelId)}`,
-          { headers: { 'User-Agent': DESKTOP_USER_AGENT } },
-          5500
-        );
-        if (!rssRes.ok) return [];
-        return parseRssXml(await rssRes.text(), sub.channelId, sub.avatarUrl || '');
-      })
+    const { flat } = await fetchSubscribedChannelVideos(subs, 20, 8);
+    // Prefer newest timestamp when available (RSS), keeping interleaved order otherwise
+    const hasTimestamps = flat.some((v) => (v.publishedTimestampMs || 0) > 0);
+    const videos = hasTimestamps
+      ? [...flat].sort((a, b) => (b.publishedTimestampMs || 0) - (a.publishedTimestampMs || 0))
+      : flat;
+    return res.json({ videos });
+  });
+
+  app.post('/api/feed/personalized', async (req, res) => {
+    const subs: Array<{ channelId: string; name?: string; avatarUrl?: string }> = Array.isArray(req.body?.subscriptions)
+      ? req.body.subscriptions.slice(0, 40)
+      : [];
+    const watchHistory: Array<{
+      videoId: string;
+      title?: string;
+      channelName?: string;
+      channelId?: string;
+      durationSeconds?: number;
+      positionMs?: number;
+      watchedAt?: number;
+    }> = Array.isArray(req.body?.watchHistory) ? req.body.watchHistory.slice(0, 30) : [];
+    const searchHistory: Array<{ query?: string; searchedAt?: number }> = Array.isArray(req.body?.searchHistory)
+      ? req.body.searchHistory.slice(0, 12)
+      : [];
+    const excludeSet = new Set<string>(
+      Array.isArray(req.body?.excludeIds) ? req.body.excludeIds.map((x: any) => String(x || '')) : []
     );
 
-    const seen = new Set<string>();
-    const videos: any[] = [];
-    for (const r of results) {
-      if (r.status === 'fulfilled') {
-        for (const v of r.value) {
-          if (!seen.has(v.id)) {
-            seen.add(v.id);
-            videos.push(v);
-          }
+    const hasPersonalization = subs.length > 0 || watchHistory.length > 0 || searchHistory.length > 0;
+    if (!hasPersonalization) {
+      return res.json({
+        subscribedVideos: [],
+        videos: [],
+        topics: [],
+        hasPersonalization: false
+      });
+    }
+
+    // 1. Build Watch-History & Search Taste Profile (recency x engagement weighted)
+    const now = Date.now();
+    const channelAffinity = new Map<string, { score: number; name: string }>();
+    const unigramScores = new Map<string, number>();
+    const bigramScores = new Map<string, number>();
+    const searchTokenSet = new Set<string>();
+    const completedIds = new Set<string>();
+    const partialWatchedIds = new Set<string>();
+    const subChannelIds = new Set(subs.map((s) => s.channelId).filter(Boolean));
+
+    const weightedWatches = watchHistory
+      .filter((w) => w && typeof w.videoId === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(w.videoId))
+      .map((w, idx) => {
+        const ageHours = w.watchedAt ? Math.max(0, (now - w.watchedAt) / 3600000) : idx * 6;
+        const recency = 1 / (1 + ageHours / 48); // gentle 2-day half-life
+        const durSec = Number(w.durationSeconds) || 0;
+        const posSec = (Number(w.positionMs) || 0) / 1000;
+        const completion = durSec > 0 ? Math.min(1, posSec / durSec) : 0.4;
+        if (durSec > 30 && completion >= 0.85) completedIds.add(w.videoId);
+        else if (durSec > 30 && completion >= 0.5) partialWatchedIds.add(w.videoId);
+        const engagement = completion >= 0.2 || posSec >= 45 ? 1 + completion * 0.8 : 0.45;
+        return { ...w, weight: recency * engagement };
+      })
+      .sort((a, b) => b.weight - a.weight);
+
+    for (const w of weightedWatches) {
+      if (w.channelId) {
+        const prev = channelAffinity.get(w.channelId) || { score: 0, name: w.channelName || '' };
+        channelAffinity.set(w.channelId, {
+          score: prev.score + w.weight,
+          name: prev.name || w.channelName || ''
+        });
+      }
+      const tokens = tokenizeInterestText(w.title || '');
+      const seenTok = new Set<string>();
+      for (const tok of tokens) {
+        if (!seenTok.has(tok)) {
+          seenTok.add(tok);
+          unigramScores.set(tok, (unigramScores.get(tok) || 0) + w.weight);
+        }
+      }
+      for (let i = 0; i < tokens.length - 1; i++) {
+        const bg = `${tokens[i]} ${tokens[i + 1]}`;
+        bigramScores.set(bg, (bigramScores.get(bg) || 0) + w.weight * 1.4);
+      }
+    }
+
+    const recentQueries = searchHistory
+      .map((s) => String(s?.query || '').trim())
+      .filter((q) => q.length >= 2)
+      .slice(0, 6);
+    for (const q of recentQueries) {
+      for (const tok of tokenizeInterestText(q)) {
+        searchTokenSet.add(tok);
+      }
+    }
+
+    // Derive crisp search queries representing the user's real watch taste
+    const topBigrams = Array.from(bigramScores.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([phrase]) => phrase);
+    const topUnigrams = Array.from(unigramScores.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 18)
+      .map(([tok]) => tok);
+    const topWatchedChannels = Array.from(channelAffinity.entries())
+      .filter(([cid, info]) => Boolean(info.name) && !subChannelIds.has(cid))
+      .sort((a, b) => b[1].score - a[1].score)
+      .slice(0, 3)
+      .map(([, info]) => info.name);
+
+    const querySet = new Set<string>();
+    const addQuery = (q: string) => {
+      const norm = q.trim();
+      if (norm.length >= 2 && querySet.size < 4) querySet.add(norm);
+    };
+
+    for (const bg of topBigrams.slice(0, 2)) addQuery(bg);
+    for (const ch of topWatchedChannels.slice(0, 2)) addQuery(ch);
+    for (const rq of recentQueries.slice(0, 2)) addQuery(rq);
+    // If user ONLY subscribed (no watch history yet), fetch similar videos to their subscribed channels
+    if (querySet.size === 0 && subs.length > 0) {
+      for (const s of subs.slice(0, 2)) {
+        if (s.name) addQuery(s.name);
+      }
+    }
+    const interestQueries = Array.from(querySet);
+
+    const topicLabels: string[] = [];
+    for (const label of [...topWatchedChannels.slice(0, 2), ...topBigrams.slice(0, 2), ...recentQueries.slice(0, 1)]) {
+      if (label && !topicLabels.some((t) => t.toLowerCase() === label.toLowerCase())) {
+        topicLabels.push(label);
+      }
+      if (topicLabels.length >= 3) break;
+    }
+
+    // 2. Parallel Candidate Generation: (A) Subscribed channels, (B) YouTube Next graph, (C) Interest searches
+    const subPromise = fetchSubscribedChannelVideos(subs, 12, 6);
+    const watchGraphVideos = weightedWatches.slice(0, 3);
+    const nextPromise = Promise.allSettled(
+      watchGraphVideos.map((w) => fetchInnerTubeNext(w.videoId))
+    );
+    const searchPromise = Promise.allSettled(
+      interestQueries.map((q) => innerTubeSearch(q, 'VIDEOS', 'RELEVANCE', 18))
+    );
+
+    const [subResult, nextResults, searchResults] = await Promise.all([
+      subPromise,
+      nextPromise,
+      searchPromise
+    ]);
+
+    const subscribedVideos = subResult.flat.filter((v) => !excludeSet.has(v.id));
+    const subscribedVideoIds = new Set(subscribedVideos.map((v) => v.id));
+
+    // 3. Score & Rank Tier-2 Personalized Discovery Candidates
+    const candidateMap = new Map<string, { video: any; fromNext: boolean; fromSearch: boolean; score: number }>();
+
+    const registerCandidate = (video: any, fromNext: boolean, fromSearch: boolean) => {
+      if (!video || !video.id || video.isShort) return;
+      if (excludeSet.has(video.id) || subscribedVideoIds.has(video.id)) return;
+      if (subChannelIds.has(video.channelId)) return; // subscribed channels stay cleanly in Tier 1 first!
+      const existing = candidateMap.get(video.id);
+      if (existing) {
+        existing.fromNext = existing.fromNext || fromNext;
+        existing.fromSearch = existing.fromSearch || fromSearch;
+        return;
+      }
+      candidateMap.set(video.id, { video, fromNext, fromSearch, score: 0 });
+    };
+
+    for (const r of nextResults) {
+      if (r.status === 'fulfilled' && r.value?.relatedVideos) {
+        for (const v of r.value.relatedVideos) registerCandidate(v, true, false);
+      }
+    }
+    for (const r of searchResults) {
+      if (r.status === 'fulfilled' && Array.isArray(r.value?.items)) {
+        for (const it of r.value.items) {
+          if (it.kind === 'video') registerCandidate(it.video, false, true);
         }
       }
     }
-    videos.sort((a, b) => (b.publishedTimestampMs || 0) - (a.publishedTimestampMs || 0));
-    return res.json({ videos });
+
+    const unigramRankSet = new Set(topUnigrams);
+    const scoredList: Array<{ video: any; score: number }> = [];
+
+    for (const entry of candidateMap.values()) {
+      const { video, fromNext, fromSearch } = entry;
+      let score = 0;
+
+      if (fromNext) score += 180; // Direct YouTube watch-graph recommendation
+      if (fromSearch) score += 60;
+
+      const chAff = video.channelId ? channelAffinity.get(video.channelId) : undefined;
+      if (chAff) score += 220 + Math.min(180, chAff.score * 40);
+
+      const titleLower = String(video.title || '').toLowerCase();
+      const titleTokens = tokenizeInterestText(video.title || '');
+      let kwMatches = 0;
+      for (const tok of new Set(titleTokens)) {
+        if (unigramRankSet.has(tok)) {
+          score += 85;
+          kwMatches += 1;
+        }
+        if (searchTokenSet.has(tok)) {
+          score += 65;
+        }
+      }
+      for (const bg of topBigrams) {
+        if (titleLower.includes(bg)) score += 180;
+      }
+
+      // Strongly prefer fresh videos similar to watched content; demote already-watched videos
+      if (completedIds.has(video.id)) {
+        score -= 450;
+      } else if (partialWatchedIds.has(video.id)) {
+        score -= 260;
+      }
+
+      // Small tie-breaker bonus for matched keyword density
+      if (kwMatches > 0) score += Math.min(120, kwMatches * 25);
+
+      scoredList.push({ video, score });
+    }
+
+    scoredList.sort((a, b) => b.score - a.score);
+
+    // Filter out unrelated noise when watch/search taste signals exist
+    const hasTasteSignals = watchHistory.length > 0 || searchHistory.length > 0;
+    const strongMatches = hasTasteSignals
+      ? scoredList.filter((x) => x.score >= 80)
+      : scoredList;
+    const finalDiscovery = (strongMatches.length >= 8 ? strongMatches : scoredList)
+      .slice(0, 36)
+      .map((x) => x.video);
+
+    return res.json({
+      subscribedVideos,
+      videos: finalDiscovery,
+      topics: topicLabels,
+      hasPersonalization: true
+    });
   });
 
   app.get('/api/sponsorblock/:videoId', async (req, res) => {
