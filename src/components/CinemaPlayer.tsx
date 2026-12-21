@@ -9,6 +9,8 @@ import {
   FastForward,
   Headphones,
   Loader2,
+  Lock,
+  LockOpen,
   Maximize,
   Minimize,
   MousePointerClick,
@@ -130,6 +132,7 @@ interface CinemaPlayerProps {
   onNativeProgress: (el: HTMLVideoElement) => void;
   onNativeSeeking: () => void;
   onNativeSeeked: () => void;
+  onScreenLockChange?: (locked: boolean) => void;
 }
 
 const PRO_SPEEDS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
@@ -239,7 +242,8 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
   onNativeCanPlay,
   onNativeProgress,
   onNativeSeeking,
-  onNativeSeeked
+  onNativeSeeked,
+  onScreenLockChange
 }) => {
   const [controlsVisible, setControlsVisible] = useState(true);
   const [showRemaining, setShowRemaining] = useState(false);
@@ -257,9 +261,13 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [endCountdown, setEndCountdown] = useState<number | null>(null);
   const [pipSupported, setPipSupported] = useState(false);
+  const [isScreenLocked, setIsScreenLocked] = useState(false);
+  const [showUnlockPill, setShowUnlockPill] = useState(false);
 
   const hideTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
+  const unlockTimerRef = useRef<number | null>(null);
+  const pointerDownRef = useRef<{ x: number; y: number; time: number; pointerType: string } | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'center' | 'right'; count: number }>({
     time: 0,
     side: 'center',
@@ -271,7 +279,41 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
   const settingsRef = useRef<HTMLDivElement | null>(null);
 
   const isEmbedEngine = !isAudioOnly && engineMode !== 'HTML5_NATIVE';
-  const showCustomShield = !isCompactPopup && !isAudioOnly && (!isEmbedEngine || !interactiveEmbed);
+  const showCustomShield =
+    !isCompactPopup &&
+    (isScreenLocked || (!isAudioOnly && (!isEmbedEngine || !interactiveEmbed)));
+
+  const toggleScreenLock = useCallback(
+    (next: boolean) => {
+      setIsScreenLocked(next);
+      onScreenLockChange?.(next);
+      setSettingsOpen(false);
+      setContextMenu(null);
+      if (next) {
+        setControlsVisible(false);
+        setShowUnlockPill(true);
+        if (unlockTimerRef.current) window.clearTimeout(unlockTimerRef.current);
+        unlockTimerRef.current = window.setTimeout(() => setShowUnlockPill(false), 2600);
+      } else {
+        setShowUnlockPill(false);
+        if (unlockTimerRef.current) window.clearTimeout(unlockTimerRef.current);
+        setControlsVisible(true);
+      }
+    },
+    [onScreenLockChange]
+  );
+
+  // Automatically unlock if user switches to miniplayer / compact popup
+  useEffect(() => {
+    if (isCompactPopup && isScreenLocked) {
+      toggleScreenLock(false);
+    }
+  }, [isCompactPopup, isScreenLocked, toggleScreenLock]);
+
+  // Reset lock state when changing video
+  useEffect(() => {
+    if (isScreenLocked) toggleScreenLock(false);
+  }, [video.id]);
 
   const flashOsd = useCallback((label: string) => {
     setOsdText({ label, key: Date.now() });
@@ -350,6 +392,7 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
       if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
       if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
       if (rippleTimerRef.current) window.clearTimeout(rippleTimerRef.current);
+      if (unlockTimerRef.current) window.clearTimeout(unlockTimerRef.current);
     };
   }, []);
 
@@ -404,9 +447,37 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
     [currentSec, onSeek, revealControls]
   );
 
+  const handleShieldPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button === 2) return;
+    pointerDownRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      time: Date.now(),
+      pointerType: e.pointerType || 'mouse'
+    };
+  }, []);
+
   const handleShieldPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button === 2) return;
+      const start = pointerDownRef.current;
+      pointerDownRef.current = null;
+
+      // Ignore drags/swipes (e.g., drag-down-to-minimize) so releasing never triggers a mis-tap!
+      if (start) {
+        const dx = Math.abs(e.clientX - start.x);
+        const dy = Math.abs(e.clientY - start.y);
+        if (dx > 12 || dy > 12) return;
+      }
+
+      // Locked screen absorbs every tap and briefly reveals ONLY the Unlock pill
+      if (isScreenLocked) {
+        setShowUnlockPill(true);
+        if (unlockTimerRef.current) window.clearTimeout(unlockTimerRef.current);
+        unlockTimerRef.current = window.setTimeout(() => setShowUnlockPill(false), 3000);
+        return;
+      }
+
       if (contextMenu) {
         setContextMenu(null);
         return;
@@ -416,16 +487,19 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
         setSettingsPane('root');
         return;
       }
+
       const rect = e.currentTarget.getBoundingClientRect();
       const relX = (e.clientX - rect.left) / Math.max(rect.width, 1);
       const side: 'left' | 'center' | 'right' =
-        relX < 0.32 ? 'left' : relX > 0.68 ? 'right' : 'center';
+        relX < 0.30 ? 'left' : relX > 0.70 ? 'right' : 'center';
       const now = Date.now();
       const last = lastTapRef.current;
+      const isTouch = (start?.pointerType || e.pointerType) === 'touch';
 
-      if (now - last.time < 280 && last.side === side) {
+      // Double-tap seek / fullscreen (debounced to prevent mis-taps)
+      if (now - last.time < 300 && last.side === side) {
         if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
-        lastTapRef.current = { time: now, side, count: last.count + 1 };
+        lastTapRef.current = { time: 0, side: 'center', count: 0 };
         if (side === 'left') triggerSeekRipple('left', 10);
         else if (side === 'right') triggerSeekRipple('right', 10);
         else onToggleFullscreen();
@@ -434,11 +508,32 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
 
       lastTapRef.current = { time: now, side, count: 1 };
       if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
-      clickTimerRef.current = window.setTimeout(() => {
-        triggerPlayToggleWithBurst();
-      }, 220);
+
+      if (isTouch) {
+        // YouTube mobile behavior: single tap ONLY toggles HUD visibility (never accidentally pauses!)
+        clickTimerRef.current = window.setTimeout(() => {
+          setControlsVisible((prev) => {
+            const next = !prev;
+            if (next) revealControls();
+            else if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+            return next;
+          });
+        }, 230);
+      } else {
+        clickTimerRef.current = window.setTimeout(() => {
+          triggerPlayToggleWithBurst();
+        }, 220);
+      }
     },
-    [contextMenu, settingsOpen, triggerSeekRipple, onToggleFullscreen, triggerPlayToggleWithBurst]
+    [
+      isScreenLocked,
+      contextMenu,
+      settingsOpen,
+      triggerSeekRipple,
+      onToggleFullscreen,
+      revealControls,
+      triggerPlayToggleWithBurst
+    ]
   );
 
   const handleContextMenu = useCallback(
@@ -541,7 +636,8 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
   const showPausedCinemaVeil =
     isEmbedEngine && !interactiveEmbed && hasStartedPlayback && !isPlaying && !hasEnded && !isCompactPopup;
   const shouldHideChrome =
-    !isCompactPopup && !controlsVisible && isPlaying && !settingsOpen && !contextMenu && !hasEnded && !isAudioOnly;
+    isScreenLocked ||
+    (!isCompactPopup && !controlsVisible && isPlaying && !settingsOpen && !contextMenu && !hasEnded && !isAudioOnly);
 
   return (
     <div className={`relative w-full h-full ${isTheater ? 'max-h-[76vh]' : ''}`}>
@@ -791,13 +887,92 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
           </div>
         )}
 
-        {/* === SMART GESTURE SHIELD (Single Click = Play/Pause, Double-Tap = Seek/Fullscreen) === */}
+        {/* === SMART GESTURE SHIELD (Touch = toggle HUD, Mouse = Play/Pause, Double-Tap = Seek, Locked = shield all) === */}
         {showCustomShield && !hasEnded && !showPosterIntroCurtain && !showPausedCinemaVeil && (
           <div
+            onPointerDown={handleShieldPointerDown}
             onPointerUp={handleShieldPointerUp}
-            className="absolute inset-0 z-10 cursor-pointer"
+            onPointerCancel={() => {
+              pointerDownRef.current = null;
+            }}
+            className={`absolute inset-0 ${isScreenLocked ? 'z-40 cursor-default' : 'z-10 cursor-pointer'}`}
           />
         )}
+
+        {/* === LOCK SCREEN FLOATING UNLOCK PILL (YouTube Style) === */}
+        {isScreenLocked && showUnlockPill && !isCompactPopup && (
+          <div
+            data-no-drag="true"
+            className="absolute inset-x-0 bottom-5 z-50 flex justify-center px-4 pointer-events-none"
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleScreenLock(false);
+                flashOsd('Screen unlocked');
+              }}
+              className="pointer-events-auto inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-[#0f0f0f] text-xs sm:text-sm font-bold shadow-[0_8px_28px_rgba(0,0,0,0.65)] hover:scale-[1.02] active:scale-[0.98] transition-transform"
+            >
+              <LockOpen className="w-4 h-4" />
+              <span>Screen locked · Tap to unlock</span>
+            </button>
+          </div>
+        )}
+
+        {/* === RESPONSIVE CENTER TRANSPORT (Prevents mis-taps on mobile & tablet!) === */}
+        {!isCompactPopup &&
+          !isScreenLocked &&
+          !isAudioOnly &&
+          !hasEnded &&
+          !showPosterIntroCurtain &&
+          !showPausedCinemaVeil &&
+          (!isEmbedEngine || !interactiveEmbed) &&
+          !shouldHideChrome &&
+          !isBuffering && (
+            <div
+              data-no-drag="true"
+              className="pointer-events-none sm:hidden absolute inset-0 z-20 flex items-center justify-center gap-6"
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerSeekRipple('left', 10);
+                }}
+                aria-label="Rewind 10 seconds"
+                className="pointer-events-auto w-11 h-11 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15 text-white flex items-center justify-center active:scale-95 transition-transform"
+              >
+                <RotateCcw className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerPlayToggleWithBurst();
+                }}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+                className="pointer-events-auto w-14 h-14 rounded-full bg-black/62 backdrop-blur-md ring-1 ring-white/25 text-white flex items-center justify-center active:scale-95 transition-transform shadow-xl"
+              >
+                {isPlaying ? (
+                  <Pause className="w-6 h-6 fill-current" />
+                ) : (
+                  <Play className="w-6 h-6 ml-0.5 fill-current" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerSeekRipple('right', 10);
+                }}
+                aria-label="Forward 10 seconds"
+                className="pointer-events-auto w-11 h-11 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15 text-white flex items-center justify-center active:scale-95 transition-transform"
+              >
+                <RotateCw className="w-5 h-5" />
+              </button>
+            </div>
+          )}
 
         {/* === BUFFERING SPINNER === */}
         {(isBuffering || (isLoading && !isWaitingForStream && !showPosterIntroCurtain)) && !hasEnded && (
@@ -1020,14 +1195,15 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
           </div>
         )}
 
-        {/* === BOTTOM FLOATING GLASS CONTROL DOCK (Pro Studio Style) === */}
-        {!isCompactPopup && !showPosterIntroCurtain && !hasEnded && (!isEmbedEngine || !interactiveEmbed) && (
+        {/* === BOTTOM FLOATING GLASS CONTROL DOCK (Responsive Studio Style) === */}
+        {!isCompactPopup && !showPosterIntroCurtain && !hasEnded && !isScreenLocked && (!isEmbedEngine || !interactiveEmbed) && (
           <div
-            className={`absolute bottom-0 inset-x-0 z-20 px-2.5 sm:px-3.5 pb-2.5 sm:pb-3 pt-12 bg-gradient-to-t from-black/82 via-black/30 to-transparent transition-opacity duration-200 ${
+            data-no-drag="true"
+            className={`absolute bottom-0 inset-x-0 z-20 px-1.5 sm:px-3.5 pb-1.5 sm:pb-3 pt-10 bg-gradient-to-t from-black/88 via-black/38 to-transparent transition-opacity duration-200 ${
               shouldHideChrome ? 'opacity-0 pointer-events-none' : 'opacity-100'
             }`}
           >
-            <div className="rounded-2xl bg-black/56 backdrop-blur-xl ring-1 ring-white/12 px-2.5 sm:px-3.5 pt-2 pb-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.55)]">
+            <div className="rounded-xl sm:rounded-2xl bg-black/60 backdrop-blur-xl ring-1 ring-white/14 px-2 sm:px-3.5 pt-1.5 sm:pt-2 pb-1 sm:pb-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.55)]">
               {/* Precision Hover Timeline Scrubber */}
               <div
                 ref={scrubTrackRef}
@@ -1268,12 +1444,24 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      toggleScreenLock(true);
+                    }}
+                    title="Lock screen"
+                    aria-label="Lock screen"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/14 text-white/85 transition-colors shrink-0"
+                  >
+                    <Lock className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
                       onToggleAudioOnly(!isAudioOnly);
                       flashOsd(!isAudioOnly ? 'Studio Audio Mode' : 'Video Mode');
                     }}
                     title="Toggle Audio-Only Mode"
                     aria-label="Toggle audio-only mode"
-                    className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
+                    className={`hidden sm:flex w-8 h-8 rounded-lg items-center justify-center transition-colors shrink-0 ${
                       isAudioOnly ? 'bg-[var(--lt-primary)] text-white' : 'hover:bg-white/14 text-white/80'
                     }`}
                   >
@@ -1317,7 +1505,7 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                     </button>
 
                     {settingsOpen && (
-                      <div className="absolute bottom-11 right-0 z-40 w-64 rounded-2xl bg-[#111216]/95 backdrop-blur-2xl ring-1 ring-white/14 shadow-2xl p-1.5 text-xs text-white">
+                      <div className="absolute bottom-11 right-0 z-40 w-[min(16rem,calc(100vw-2rem))] max-h-[min(13.5rem,56vh)] sm:max-h-[18rem] overflow-y-auto lt-scrollbar rounded-2xl bg-[#111216]/96 backdrop-blur-2xl ring-1 ring-white/15 shadow-2xl p-1.5 text-xs text-white">
                         {settingsPane === 'root' && (
                           <div className="space-y-0.5">
                             <button
@@ -1391,6 +1579,31 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                                 <span className="text-white/60">{interactiveEmbed ? 'On' : 'Off'}</span>
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onToggleAudioOnly(!isAudioOnly);
+                                flashOsd(!isAudioOnly ? 'Studio Audio Mode' : 'Video Mode');
+                                setSettingsOpen(false);
+                              }}
+                              className="w-full sm:hidden px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between"
+                            >
+                              <span className="text-white/85">Audio-only mode</span>
+                              <span className="text-white/60">{isAudioOnly ? 'On' : 'Off'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                toggleScreenLock(true);
+                              }}
+                              className="w-full px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between"
+                            >
+                              <span className="text-white/85 flex items-center gap-1.5">
+                                <Lock className="w-3.5 h-3.5" />
+                                Lock screen
+                              </span>
+                              <span className="text-white/60">Off</span>
+                            </button>
                           </div>
                         )}
 
@@ -1530,7 +1743,7 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
         )}
 
         {/* Escape pill only when user explicitly switched to native embed controls */}
-        {isEmbedEngine && interactiveEmbed && !isCompactPopup && (
+        {isEmbedEngine && interactiveEmbed && !isCompactPopup && !isScreenLocked && (
           <button
             type="button"
             onClick={onToggleInteractiveEmbed}

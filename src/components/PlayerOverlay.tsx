@@ -305,6 +305,16 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const [showDownloadModal, setShowDownloadModal] = useState(false);
   const [showPlaylistModal, setShowPlaylistModal] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [isScreenLocked, setIsScreenLocked] = useState(false);
+  const [minimizeDragY, setMinimizeDragY] = useState(0);
+  const [isDraggingMinimize, setIsDraggingMinimize] = useState(false);
+  const minDragRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    engaged: boolean;
+    pointerId: number;
+  } | null>(null);
 
   const [skippedNotice, setSkippedNotice] = useState<SkippedSegmentNotice | null>(null);
   const skippedUuidsRef = useRef<Set<string>>(new Set());
@@ -1458,6 +1468,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           dualAudioRef.current.currentTime = nativeVideoRef.current.currentTime;
         }
       }}
+      onScreenLockChange={setIsScreenLocked}
     />
   );
 
@@ -1475,23 +1486,109 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     seekToSeconds(pct * durationSec);
   };
 
+  // Smooth YouTube-style drag-down-to-minimize handlers (disabled when minimized, fullscreen, popup, or screen locked)
+  const canDragToMinimize = !isMinimized && !isFullscreen && !isPopup && !isScreenLocked;
+
+  const handleMinDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!canDragToMinimize) return;
+    if (e.button === 2) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, a, [role="slider"], [data-no-drag="true"]')) return;
+    minDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: Date.now(),
+      engaged: false,
+      pointerId: e.pointerId
+    };
+  };
+
+  const handleMinDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = minDragRef.current;
+    if (!st || !canDragToMinimize) return;
+    const dx = e.clientX - st.startX;
+    const dy = e.clientY - st.startY;
+    if (!st.engaged) {
+      if (dy > 16 && dy > Math.abs(dx) * 1.35) {
+        st.engaged = true;
+        setIsDraggingMinimize(true);
+        try {
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        } catch {
+          // ignore pointer capture issues
+        }
+      } else if (Math.abs(dx) > 18 || dy < -18) {
+        // Horizontal scrub or upward scroll — cancel minimize drag
+        minDragRef.current = null;
+        return;
+      } else {
+        return;
+      }
+    }
+    const clamped = Math.max(0, Math.min(280, dy));
+    setMinimizeDragY(clamped);
+  };
+
+  const handleMinDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = minDragRef.current;
+    minDragRef.current = null;
+    if (!st || !st.engaged) {
+      setIsDraggingMinimize(false);
+      setMinimizeDragY(0);
+      return;
+    }
+    const elapsed = Math.max(1, Date.now() - st.startTime);
+    const dy = Math.max(0, e.clientY - st.startY);
+    const velocity = dy / elapsed; // px/ms
+    const shouldMinimize = dy > 95 || (dy > 48 && velocity > 0.55);
+
+    setIsDraggingMinimize(false);
+    setMinimizeDragY(0);
+    if (shouldMinimize) {
+      handleMinimizeAction(true);
+    }
+  };
+
+  const dragProgress = Math.min(1, minimizeDragY / 220);
+
   return (
     <>
       {persistentAudioHost}
       <div
         ref={watchScrollRef}
-        style={isMinimized && isPopup ? { right: popupPos.x, bottom: popupPos.y } : undefined}
+        style={
+          isMinimized && isPopup
+            ? { right: popupPos.x, bottom: popupPos.y }
+            : !isMinimized && minimizeDragY > 0
+            ? {
+                transform: `translateY(${minimizeDragY}px) scale(${1 - dragProgress * 0.08})`,
+                borderRadius: `${Math.round(dragProgress * 22)}px`,
+                opacity: 1 - dragProgress * 0.28,
+                transition: isDraggingMinimize ? 'none' : 'transform 220ms cubic-bezier(0.22,1,0.36,1), opacity 220ms ease'
+              }
+            : !isMinimized
+            ? { transition: 'transform 220ms cubic-bezier(0.22,1,0.36,1), opacity 220ms ease' }
+            : undefined
+        }
         className={
           isMinimized
             ? isPopup
               ? 'fixed z-50 w-[320px] sm:w-[372px] rounded-xl overflow-hidden bg-[var(--lt-surface-high)] border border-[var(--lt-outline-var)] shadow-[0_14px_44px_rgba(0,0,0,0.68)] transition-shadow duration-200'
               : 'fixed z-40 bottom-[66px] md:bottom-5 left-2 right-2 md:left-auto md:right-5 md:w-[396px] rounded-xl overflow-hidden bg-[var(--lt-surface-high)] border border-[var(--lt-outline-var)] shadow-[0_10px_36px_rgba(0,0,0,0.62)] transition-shadow duration-200'
-            : 'fixed inset-0 z-50 bg-[var(--lt-bg)] overflow-y-auto lt-scrollbar scroll-smooth'
+            : 'fixed inset-0 z-50 bg-[var(--lt-bg)] overflow-y-auto lt-scrollbar scroll-smooth origin-top'
         }
       >
-      {/* Slim Top Controls Strip inside Watch View */}
+      {/* Slim Top Controls Strip inside Watch View (Also supports drag-down-to-minimize!) */}
       {!isMinimized && (
-        <div className="sticky top-0 z-30 h-12 px-3 sm:px-6 flex items-center justify-between bg-[var(--lt-bg)]/95 backdrop-blur-md border-b border-[var(--lt-outline-var)]/60">
+        <div
+          onPointerDown={handleMinDragStart}
+          onPointerMove={handleMinDragMove}
+          onPointerUp={handleMinDragEnd}
+          onPointerCancel={handleMinDragEnd}
+          className={`sticky top-0 z-30 h-12 px-3 sm:px-6 flex items-center justify-between bg-[var(--lt-bg)]/95 backdrop-blur-md border-b border-[var(--lt-outline-var)]/60 ${
+            canDragToMinimize ? 'touch-pan-x cursor-grab active:cursor-grabbing' : ''
+          }`}
+        >
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -1576,12 +1673,26 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           {/* Left Column: Persistent Pro Cinema Player + Watch Details */}
           <div className={isMinimized ? 'w-full' : `flex-1 min-w-0 ${isTheater ? 'w-full' : ''}`}>
             <div
+              onPointerDown={!isMinimized ? handleMinDragStart : undefined}
+              onPointerMove={!isMinimized ? handleMinDragMove : undefined}
+              onPointerUp={!isMinimized ? handleMinDragEnd : undefined}
+              onPointerCancel={!isMinimized ? handleMinDragEnd : undefined}
               className={
                 isMinimized
                   ? 'w-full relative aspect-video bg-black group'
-                  : `w-full relative ${isTheater ? 'aspect-video max-h-[76vh]' : 'aspect-video'}`
+                  : `w-full relative ${isTheater ? 'aspect-video max-h-[76vh]' : 'aspect-video'} ${
+                      canDragToMinimize ? 'touch-pan-x' : ''
+                    }`
               }
             >
+              {/* Subtle drag indicator when pulling video downward to minimize */}
+              {!isMinimized && isDraggingMinimize && minimizeDragY > 12 && (
+                <div className="pointer-events-none absolute top-2 inset-x-0 z-50 flex justify-center">
+                  <div className="px-3 py-1 rounded-full bg-black/75 backdrop-blur-md ring-1 ring-white/20 text-[11px] font-semibold text-white">
+                    {minimizeDragY > 95 ? 'Release to minimize' : 'Drag down to minimize'}
+                  </div>
+                </div>
+              )}
               {renderViewport(isMinimized)}
 
               {/* YouTube Miniplayer & Popup Hover Controls Overlay */}

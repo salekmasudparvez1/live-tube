@@ -119,10 +119,15 @@ function getOptionalCookiesPath(): string | undefined {
   if (p && fs.existsSync(p)) return p;
 
   if (tempCookiesFile && fs.existsSync(tempCookiesFile)) return tempCookiesFile;
-  const b64 = process.env.YTDLP_COOKIES_BASE64?.trim();
-  if (b64) {
+  const rawEnv = process.env.YTDLP_COOKIES_BASE64?.trim().replace(/^['"]|['"]$/g, '');
+  if (rawEnv) {
     try {
-      const decoded = Buffer.from(b64, 'base64').toString('utf8');
+      const looksLikeRawNetscape =
+        rawEnv.includes('# Netscape HTTP Cookie File') ||
+        /\t(TRUE|FALSE)\t/.test(rawEnv);
+      const decoded = looksLikeRawNetscape
+        ? rawEnv
+        : Buffer.from(rawEnv.replace(/\s+/g, ''), 'base64').toString('utf8');
       if (decoded.trim()) {
         const dest = path.join(os.tmpdir(), `livetube_cookies_${process.pid}.txt`);
         fs.writeFileSync(dest, decoded, { mode: 0o600 });
@@ -147,7 +152,7 @@ process.on('exit', () => {
 });
 
 function getOptionalProxy(): string | undefined {
-  const p = process.env.YTDLP_PROXY?.trim();
+  const p = process.env.YTDLP_PROXY?.trim().replace(/^['"]|['"]$/g, '');
   if (!p) return undefined;
   return p;
 }
