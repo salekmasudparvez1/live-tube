@@ -7,6 +7,7 @@ import {
   HardDrive,
   Headphones,
   ListPlus,
+  ListVideo,
   Loader2,
   Maximize,
   Minimize,
@@ -32,6 +33,7 @@ import {
   AudioStreamOption,
   DownloadEntity,
   PlayerEngineMode,
+  PlaylistDetail,
   PlaylistEntity,
   PreferredFormat,
   PreferredResolution,
@@ -79,6 +81,14 @@ interface PlayerOverlayProps {
   subscriptions: SubscriptionEntity[];
   playlists: PlaylistEntity[];
   playlistItemsCountById: Record<number, number>;
+  activePlaylist?: PlaylistDetail | null;
+  activePlaylistId?: string | null;
+  activePlaylistIndexHint?: number | null;
+  activePlaylistLoading?: boolean;
+  activePlaylistError?: string | null;
+  onClearPlaylist?: () => void;
+  onRetryPlaylist?: () => void;
+  onPlayPlaylistVideo?: (video: VideoItem, audioOnly?: boolean, index1Based?: number) => void;
   onMinimize: (min: boolean) => void;
   onClose: () => void;
   onToggleAudioOnly: (audio: boolean) => void;
@@ -252,6 +262,14 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   subscriptions,
   playlists,
   playlistItemsCountById,
+  activePlaylist = null,
+  activePlaylistId = null,
+  activePlaylistIndexHint = null,
+  activePlaylistLoading = false,
+  activePlaylistError = null,
+  onClearPlaylist,
+  onRetryPlaylist,
+  onPlayPlaylistVideo,
   onMinimize,
   onClose,
   onToggleAudioOnly,
@@ -278,6 +296,9 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const [audioCandidateIndex, setAudioCandidateIndex] = useState(0);
   const [audioDirectTried, setAudioDirectTried] = useState(false);
   const [audioEngineFailed, setAudioEngineFailed] = useState(false);
+  const [playlistCollapsed, setPlaylistCollapsed] = useState(false);
+  const playlistScrollRef = useRef<HTMLDivElement | null>(null);
+  const activeQueueItemRef = useRef<HTMLButtonElement | null>(null);
   const [nativeErrorHint, setNativeErrorHint] = useState<string | null>(null);
   const [embedErrorCode, setEmbedErrorCode] = useState<number | null>(null);
 
@@ -952,11 +973,84 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [video, isMinimized, togglePlayPause, seekToSeconds, currentSec, toggleFullscreen, isFullscreen, durationSec]);
 
+  // Playlist Queue navigation (keeps &list= active and skips cleanly past restricted videos)
+  const playlistVideos = useMemo(() => activePlaylist?.videos || [], [activePlaylist]);
+  const matchedPlaylistIdx = useMemo(() => {
+    if (!video || playlistVideos.length === 0) return -1;
+    return playlistVideos.findIndex((item) => item.id === video.id);
+  }, [playlistVideos, video]);
+
+  const playlistPrevEntry = useMemo(() => {
+    if (playlistVideos.length === 0) return null;
+    if (matchedPlaylistIdx > 0) {
+      return { video: playlistVideos[matchedPlaylistIdx - 1], index1Based: matchedPlaylistIdx };
+    }
+    if (matchedPlaylistIdx === -1 && activePlaylistIndexHint && activePlaylistIndexHint > 1) {
+      const idx = Math.min(activePlaylistIndexHint - 2, playlistVideos.length - 1);
+      if (idx >= 0) return { video: playlistVideos[idx], index1Based: idx + 1 };
+    }
+    return null;
+  }, [playlistVideos, matchedPlaylistIdx, activePlaylistIndexHint]);
+
+  const playlistNextEntry = useMemo(() => {
+    if (playlistVideos.length === 0) return null;
+    if (matchedPlaylistIdx >= 0 && matchedPlaylistIdx < playlistVideos.length - 1) {
+      return { video: playlistVideos[matchedPlaylistIdx + 1], index1Based: matchedPlaylistIdx + 2 };
+    }
+    if (matchedPlaylistIdx === -1) {
+      const hint0 = Math.max(0, Math.min((activePlaylistIndexHint || 1) - 1, playlistVideos.length - 1));
+      const candidate = playlistVideos[hint0] || playlistVideos[0];
+      if (candidate && candidate.id !== video?.id) {
+        return { video: candidate, index1Based: hint0 + 1 };
+      }
+    }
+    return null;
+  }, [playlistVideos, matchedPlaylistIdx, activePlaylistIndexHint, video?.id]);
+
+  // Smoothly scroll the active video row into view inside the queue panel only
+  useEffect(() => {
+    if (playlistCollapsed || isMinimized || matchedPlaylistIdx < 0) return;
+    const container = playlistScrollRef.current;
+    const row = activeQueueItemRef.current;
+    if (!container || !row) return;
+    const targetTop = Math.max(0, row.offsetTop - container.clientHeight / 2 + row.clientHeight / 2);
+    container.scrollTo({ top: targetTop, behavior: 'smooth' });
+  }, [matchedPlaylistIdx, playlistCollapsed, isMinimized, activePlaylist?.id]);
+
+  // Reset collapse state when opening a different playlist
+  useEffect(() => {
+    if (activePlaylistId) setPlaylistCollapsed(false);
+  }, [activePlaylistId]);
+
+  const playFromQueueOrFallback = useCallback(
+    (entry: { video: VideoItem; index1Based: number } | null) => {
+      if (!entry) return;
+      if (onPlayPlaylistVideo) {
+        onPlayPlaylistVideo(entry.video, isAudioOnly, entry.index1Based);
+      } else {
+        onPlayVideo(entry.video, isAudioOnly);
+      }
+    },
+    [onPlayPlaylistVideo, onPlayVideo, isAudioOnly]
+  );
+
   // PWA Background Play: Full Media Session API for lock-screen notification & Bluetooth controls
   const playNextTrack = useCallback(() => {
+    if (playlistNextEntry) {
+      playFromQueueOrFallback(playlistNextEntry);
+      return;
+    }
     const next = streamDetails?.relatedVideos?.find((r) => r.id !== video?.id);
     if (next) onPlayVideo(next, isAudioOnly);
-  }, [streamDetails?.relatedVideos, video?.id, onPlayVideo, isAudioOnly]);
+  }, [playlistNextEntry, playFromQueueOrFallback, streamDetails?.relatedVideos, video?.id, onPlayVideo, isAudioOnly]);
+
+  const effectiveOnPlayPrevious = useCallback(() => {
+    if (playlistPrevEntry) {
+      playFromQueueOrFallback(playlistPrevEntry);
+      return;
+    }
+    if (onPlayPrevious) onPlayPrevious();
+  }, [playlistPrevEntry, playFromQueueOrFallback, onPlayPrevious]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -1045,10 +1139,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     });
     safeSet('nexttrack', () => playNextTrack());
     safeSet('previoustrack', () => {
-      if (currentSecRef.current > 4 || !onPlayPrevious) {
+      if (currentSecRef.current > 4 || (!playlistPrevEntry && !onPlayPrevious)) {
         seekToSeconds(0);
       } else {
-        onPlayPrevious();
+        effectiveOnPlayPrevious();
       }
     });
     safeSet('stop', () => {
@@ -1065,7 +1159,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       safeSet('previoustrack', null);
       safeSet('stop', null);
     };
-  }, [video, engineMode, isAudioOnly, useNativeAudioHost, seekToSeconds, playNextTrack, onPlayPrevious, onClose]);
+  }, [video, engineMode, isAudioOnly, useNativeAudioHost, seekToSeconds, playNextTrack, playlistPrevEntry, onPlayPrevious, effectiveOnPlayPrevious, onClose]);
 
   // Keep background audio resilient when app moves to background/screen locks
   useEffect(() => {
@@ -1285,7 +1379,9 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   );
 
   const nextRelatedVideo =
-    (streamDetails?.relatedVideos || []).find((r) => r.id !== video.id) || null;
+    playlistNextEntry?.video ||
+    (streamDetails?.relatedVideos || []).find((r) => r.id !== video.id) ||
+    null;
 
   const cinemaStats: CinemaStats = {
     engineLabel: isDualTrackActive
@@ -1452,7 +1548,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       onCycleEngine={cycleEngine}
       onRetryDirectAudio={handleRetryDirectAudio}
       onPlayNext={playNextTrack}
-      onPlayPrevious={onPlayPrevious}
+      onPlayPrevious={playlistPrevEntry || onPlayPrevious ? effectiveOnPlayPrevious : undefined}
       onReplay={handleReplay}
       onShareTimestamp={handleShareTimestamp}
       onNativeLoadedMetadata={(el) => handleNativeLoadedMetadata(el)}
@@ -2130,9 +2226,198 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
             )}
           </div>
 
-          {/* Right Column: Up Next */}
+          {/* Right Column: Playlist Queue + Up Next */}
           {!isMinimized && (
-          <aside className={`${isTheater ? 'w-full' : 'lg:w-[390px] xl:w-[420px] shrink-0'} px-4 lg:px-0`}>
+          <aside className={`${isTheater ? 'w-full' : 'lg:w-[390px] xl:w-[420px] shrink-0'} px-4 lg:px-0 space-y-5`}>
+            {(activePlaylist || activePlaylistLoading || activePlaylistError || activePlaylistId) && (
+              <section
+                aria-label="Playlist queue"
+                className="rounded-2xl border border-[var(--lt-outline-var)] bg-[var(--lt-surface)] overflow-hidden shadow-lg"
+              >
+                {/* Queue Header */}
+                <div className="px-4 py-3 bg-[var(--lt-surface-high)]/75 border-b border-[var(--lt-outline-var)] flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 text-[var(--lt-on-bg)]">
+                      <ListVideo className="w-4 h-4 text-[var(--lt-primary)] shrink-0" />
+                      <h2 className="text-sm sm:text-[15px] font-display font-bold truncate">
+                        {activePlaylist?.title || (activePlaylistLoading ? 'Loading playlist...' : 'Playlist Queue')}
+                      </h2>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--lt-on-surface-var)]">
+                      {activePlaylist?.channelName && (
+                        <span className="truncate max-w-[180px]">{activePlaylist.channelName}</span>
+                      )}
+                      {activePlaylist && (
+                        <>
+                          {activePlaylist.channelName && <span>·</span>}
+                          <span className="font-medium text-[var(--lt-on-bg)]/85 tabular-nums">
+                            {matchedPlaylistIdx >= 0
+                              ? `${matchedPlaylistIdx + 1} / ${playlistVideos.length}`
+                              : `${playlistVideos.length} videos`}
+                          </span>
+                          {activePlaylist.videoCount > playlistVideos.length && (
+                            <span className="text-[10px] opacity-75">
+                              ({activePlaylist.videoCount} total)
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {playlistVideos.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => playFromQueueOrFallback(playlistPrevEntry)}
+                          disabled={!playlistPrevEntry}
+                          title="Previous in playlist"
+                          aria-label="Previous in playlist"
+                          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-on-bg)]/10 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                        >
+                          <SkipBack className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => playFromQueueOrFallback(playlistNextEntry)}
+                          disabled={!playlistNextEntry}
+                          title="Next in playlist"
+                          aria-label="Next in playlist"
+                          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-on-bg)]/10 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                        >
+                          <SkipForward className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPlaylistCollapsed((c) => !c)}
+                      title={playlistCollapsed ? 'Expand queue' : 'Collapse queue'}
+                      aria-label={playlistCollapsed ? 'Expand queue' : 'Collapse queue'}
+                      className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-on-bg)]/10 transition-colors cursor-pointer"
+                    >
+                      <ChevronDown
+                        className={`w-4 h-4 transition-transform duration-200 ${playlistCollapsed ? '-rotate-90' : ''}`}
+                      />
+                    </button>
+                    {onClearPlaylist && (
+                      <button
+                        type="button"
+                        onClick={onClearPlaylist}
+                        title="Close playlist queue"
+                        aria-label="Close playlist queue"
+                        className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-on-bg)]/10 transition-colors cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Note when active video isn't returned in anonymous playlist panel (e.g. age-restricted) */}
+                {!playlistCollapsed && activePlaylist && matchedPlaylistIdx === -1 && playlistVideos.length > 0 && (
+                  <div className="px-4 py-2 bg-[var(--lt-primary)]/10 border-b border-[var(--lt-outline-var)] flex items-center justify-between gap-2 text-[11px] text-[var(--lt-on-bg)]/85">
+                    <span className="line-clamp-1">
+                      Current video is hidden from the public queue.
+                    </span>
+                    {playlistNextEntry && (
+                      <button
+                        type="button"
+                        onClick={() => playFromQueueOrFallback(playlistNextEntry)}
+                        className="shrink-0 font-semibold text-[var(--lt-primary)] hover:underline cursor-pointer"
+                      >
+                        Play next
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Queue Body */}
+                {!playlistCollapsed && (
+                  <div
+                    ref={playlistScrollRef}
+                    className="max-h-[400px] overflow-y-auto divide-y divide-[var(--lt-outline-var)]/40"
+                  >
+                    {activePlaylistLoading && !activePlaylist ? (
+                      <div className="p-3 space-y-2.5">
+                        {Array.from({ length: 5 }).map((_, i) => (
+                          <div key={i} className="h-14 rounded-xl lt-skeleton" />
+                        ))}
+                      </div>
+                    ) : activePlaylistError && !activePlaylist ? (
+                      <div className="p-5 text-center space-y-2.5">
+                        <p className="text-xs text-[var(--lt-on-surface-var)]">{activePlaylistError}</p>
+                        {onRetryPlaylist && (
+                          <button
+                            type="button"
+                            onClick={onRetryPlaylist}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-on-bg)]/12 text-xs font-semibold text-[var(--lt-on-bg)] transition-colors cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Retry playlist</span>
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      playlistVideos.map((item, idx) => {
+                        const isActive = item.id === video.id;
+                        return (
+                          <button
+                            key={`${item.id}_${idx}`}
+                            ref={isActive ? activeQueueItemRef : null}
+                            type="button"
+                            onClick={() =>
+                              playFromQueueOrFallback({ video: item, index1Based: idx + 1 })
+                            }
+                            className={`w-full text-left flex items-center gap-2.5 px-2.5 py-2 transition-colors cursor-pointer ${
+                              isActive
+                                ? 'bg-[var(--lt-primary)]/12 border-l-2 border-[var(--lt-primary)]'
+                                : 'hover:bg-[var(--lt-surface-high)]/70 border-l-2 border-transparent'
+                            }`}
+                          >
+                            <span className="w-5 shrink-0 flex items-center justify-center text-[11px] font-medium tabular-nums text-[var(--lt-on-surface-var)]">
+                              {isActive ? (
+                                <Play className="w-3 h-3 text-[var(--lt-primary)] fill-current" />
+                              ) : (
+                                idx + 1
+                              )}
+                            </span>
+                            <div className="relative w-24 aspect-video shrink-0 rounded-lg overflow-hidden bg-black/40">
+                              <img
+                                src={item.thumbnailUrl || `https://i.ytimg.com/vi/${item.id}/mqdefault.jpg`}
+                                alt={item.title}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                              {item.durationSeconds > 0 && (
+                                <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/80 text-[10px] font-semibold text-white leading-none tabular-nums">
+                                  {formatDuration(item.durationSeconds)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div
+                                className={`text-xs font-semibold leading-snug line-clamp-2 ${
+                                  isActive ? 'text-[var(--lt-primary)]' : 'text-[var(--lt-on-bg)]'
+                                }`}
+                              >
+                                {item.title}
+                              </div>
+                              <div className="text-[11px] text-[var(--lt-on-surface-var)] truncate mt-0.5">
+                                {item.channelName}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            <div>
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-base font-display font-bold text-[var(--lt-on-bg)]">Up next</h2>
               {autoPlayNext && (
@@ -2165,6 +2450,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
                 ))}
               </div>
             )}
+            </div>
           </aside>
           )}
         </div>

@@ -3,7 +3,7 @@ import { HOME_CATEGORIES, HomeCategory, RouteTab } from '../types/models';
 export type LibrarySubTab = 'channels' | 'playlists' | 'history' | 'downloads';
 
 export type ParsedAppRoute =
-  | { kind: 'watch'; videoId: string; audioOnly: boolean }
+  | { kind: 'watch'; videoId: string; audioOnly: boolean; playlistId?: string; playlistIndex?: number }
   | { kind: 'channel'; channelId: string }
   | { kind: 'search'; query: string }
   | { kind: 'subscriptions' }
@@ -13,19 +13,26 @@ export type ParsedAppRoute =
   | { kind: 'home'; category: HomeCategory };
 
 const VALID_VIDEO_ID = /^[a-zA-Z0-9_-]{11}$/;
+const VALID_PLAYLIST_ID = /^[A-Za-z0-9_-]{2,100}$/;
 const VALID_CATEGORIES = new Set<string>(HOME_CATEGORIES.map((c) => c.id));
 
 export function parseAppUrl(pathname: string, search: string): ParsedAppRoute {
   const path = (pathname || '/').replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(search || '');
 
-  // Support both /watch?v=ID and /?v=ID
+  // Support both /watch?v=ID(&list=PL...&index=N) and /?v=ID
   const vParam = params.get('v')?.trim() || '';
   if ((path === '/watch' || path === '/') && VALID_VIDEO_ID.test(vParam)) {
+    const rawList = params.get('list')?.trim() || '';
+    const playlistId = VALID_PLAYLIST_ID.test(rawList) ? rawList : undefined;
+    const rawIndex = parseInt(params.get('index') || '', 10);
+    const playlistIndex = Number.isFinite(rawIndex) && rawIndex >= 1 ? rawIndex : undefined;
     return {
       kind: 'watch',
       videoId: vParam,
-      audioOnly: params.get('audio') === '1'
+      audioOnly: params.get('audio') === '1',
+      playlistId,
+      playlistIndex
     };
   }
 
@@ -76,8 +83,19 @@ export function parseAppUrl(pathname: string, search: string): ParsedAppRoute {
   return { kind: 'home', category: 'ALL' };
 }
 
-export function buildWatchUrl(videoId: string, audioOnly = false): string {
+export function buildWatchUrl(
+  videoId: string,
+  audioOnly = false,
+  playlistId?: string | null,
+  playlistIndex?: number | null
+): string {
   const params = new URLSearchParams({ v: videoId });
+  if (playlistId && VALID_PLAYLIST_ID.test(playlistId.trim())) {
+    params.set('list', playlistId.trim());
+    if (typeof playlistIndex === 'number' && Number.isFinite(playlistIndex) && playlistIndex >= 1) {
+      params.set('index', String(Math.floor(playlistIndex)));
+    }
+  }
   if (audioOnly) params.set('audio', '1');
   return `/watch?${params.toString()}`;
 }

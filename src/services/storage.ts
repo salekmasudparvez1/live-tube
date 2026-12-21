@@ -648,7 +648,9 @@ export async function apiFetchPlaylist(
   instance: string
 ): Promise<PlaylistDetail> {
   const params = new URLSearchParams({ instance });
-  const r = await fetch(`/api/playlist/${encodeURIComponent(playlistId)}?${params.toString()}`);
+  const r = await fetch(`/api/playlist/${encodeURIComponent(playlistId)}?${params.toString()}`, {
+    headers: getYtCookieRequestHeaders('/api/playlist/')
+  });
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
     throw new Error(err.error || 'Unable to load playlist');

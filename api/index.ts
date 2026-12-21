@@ -1593,6 +1593,75 @@ async function fetchPlaylistFromInnerTube(playlistId: string) {
   };
 }
 
+async function fetchPlaylistFromNext(playlistId: string, userCookieHeader?: string) {
+  const cleanId = playlistId.replace(/^VL/, '');
+  const sapisidAuth = await buildSapisidHashAuth(userCookieHeader);
+  const headers: Record<string, string> = {
+    ...webHeaders(),
+    ...(userCookieHeader ? { Cookie: userCookieHeader } : {}),
+    ...(sapisidAuth ? { Authorization: sapisidAuth, 'X-Origin': 'https://www.youtube.com' } : {})
+  };
+  const res = await fetchWithTimeout(
+    'https://www.youtube.com/youtubei/v1/next?prettyPrint=false',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: WEB_CLIENT_VERSION,
+            hl: 'en',
+            gl: 'US'
+          }
+        },
+        playlistId: cleanId
+      })
+    },
+    7500
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const root = await res.json();
+  const pl = root?.contents?.twoColumnWatchNextResults?.playlist?.playlist;
+  if (!pl || !Array.isArray(pl.contents)) return null;
+
+  const seen = new Set<string>();
+  const videos: any[] = [];
+  for (const item of pl.contents) {
+    const r = item?.playlistPanelVideoRenderer;
+    const vid = r?.videoId;
+    if (!vid || typeof vid !== 'string' || !/^[a-zA-Z0-9_-]{11}$/.test(vid) || seen.has(vid)) continue;
+    seen.add(vid);
+    const channelRun = r?.shortBylineText?.runs?.[0] || r?.longBylineText?.runs?.[0];
+    const thumb =
+      pickLargestSourceUrl(r?.thumbnail?.thumbnails) ||
+      `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+    videos.push({
+      id: vid,
+      title: extractText(r?.title) || 'YouTube Video',
+      channelName: channelRun?.text || extractText(r?.shortBylineText) || 'YouTube',
+      channelId: channelRun?.navigationEndpoint?.browseEndpoint?.browseId || '',
+      thumbnailUrl: thumb,
+      durationSeconds: parseDurationString(extractText(r?.lengthText)),
+      viewsCount: -1,
+      publishedText: ''
+    });
+  }
+
+  if (videos.length === 0) return null;
+  return {
+    id: cleanId,
+    title: pl.title || extractText(pl.titleText) || 'Playlist',
+    description: '',
+    channelName: extractText(pl.ownerName) || 'YouTube',
+    channelId: pl.ownerName?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || '',
+    thumbnailUrl: videos[0]?.thumbnailUrl || `https://i.ytimg.com/vi/${videos[0].id}/hqdefault.jpg`,
+    videoCount: Number(pl.totalVideos) || videos.length,
+    viewsText: '',
+    videos
+  };
+}
+
 async function resolveChannelHtml(urlOrHandle: string) {
   let targetUrl = '';
   if (urlOrHandle.startsWith('http://') || urlOrHandle.startsWith('https://')) {
@@ -2511,6 +2580,16 @@ export function createApiApp() {
     if (!playlistId || playlistId.length > 100 || !/^[A-Za-z0-9_-]+$/.test(playlistId)) {
       return res.status(400).json({ error: 'Invalid playlist ID' });
     }
+    const userCookieHeader = parseIncomingYtCookiesHeader(req.headers['x-youtube-cookies']);
+    if (userCookieHeader) {
+      res.setHeader('Cache-Control', 'private, no-store');
+    }
+    try {
+      const nextDetail = await fetchPlaylistFromNext(playlistId, userCookieHeader);
+      if (nextDetail && nextDetail.videos.length > 0) return res.json(nextDetail);
+    } catch {
+      // fall through to browse
+    }
     try {
       const detail = await fetchPlaylistFromInnerTube(playlistId);
       if (detail && detail.videos.length > 0) return res.json(detail);
@@ -2524,16 +2603,18 @@ export function createApiApp() {
         const videos = data.relatedStreams
           .map((item: any) => parsePipedVideoItem(item, '', data.uploader || '', data.uploaderAvatar || ''))
           .filter(Boolean);
-        return res.json({
-          id: playlistId,
-          title: data.name || 'Playlist',
-          description: data.description || '',
-          channelName: data.uploader || 'YouTube',
-          channelId: String(data.uploaderUrl || '').replace('/channel/', ''),
-          thumbnailUrl: data.thumbnailUrl || videos[0]?.thumbnailUrl || '',
-          videoCount: data.videos || videos.length,
-          videos
-        });
+        if (videos.length > 0) {
+          return res.json({
+            id: playlistId,
+            title: data.name || 'Playlist',
+            description: data.description || '',
+            channelName: data.uploader || 'YouTube',
+            channelId: String(data.uploaderUrl || '').replace('/channel/', ''),
+            thumbnailUrl: data.thumbnailUrl || videos[0]?.thumbnailUrl || '',
+            videoCount: data.videos || videos.length,
+            videos
+          });
+        }
       }
     } catch {
       // fall through
@@ -3069,10 +3150,130 @@ export function createApiApp() {
 
   app.get('/api/ytdlp/status', (_req, res) => {
     return res.json({
-      available: false,
+      available: true,
+      ytDlpAvailable: false,
+      ffmpegAvailable: false,
+      version: 'Serverless',
       mode: 'serverless',
-      message: 'Using built-in stream downloader (install yt-dlp on a self-hosted Node server to enable server yt-dlp).'
+      message: 'Using Vercel serverless stream downloader (self-host with server.ts to enable yt-dlp + ffmpeg HD muxing).'
     });
+  });
+
+  // Pure serverless stream download fallback for Vercel (self-hosted server.ts overrides these with yt-dlp + ffmpeg)
+  const handleServerlessDownload = async (req: express.Request, res: express.Response) => {
+    const videoId = String(req.query.videoId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      return res.status(400).json({ error: 'Invalid YouTube video ID.' });
+    }
+    const audioOnly = String(req.query.audioOnly || '0') === '1';
+    const rawQuality = String(req.query.quality || (audioOnly ? 'audio_m4a' : '720')).trim();
+    const ext = audioOnly ? (rawQuality === 'audio_opus' ? 'webm' : 'm4a') : 'mp4';
+    const maxHeight =
+      rawQuality === '360' ? 360 : rawQuality === '480' ? 480 : rawQuality === '720' ? 720 : rawQuality === '1080' ? 1080 : 1080;
+    const rawName = String(req.query.filename || `${videoId}.${ext}`);
+    const safeBase = rawName
+      .replace(/\.[a-zA-Z0-9]{2,5}$/, '')
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(0, 70);
+    const safeFilename = `${safeBase || videoId}.${ext}`;
+
+    res.setHeader('Cache-Control', 'private, no-store');
+    const userCookieHeader = parseIncomingYtCookiesHeader(req.headers['x-youtube-cookies']);
+    try {
+      const resolved = await fetchInnerTubePlayer(videoId, userCookieHeader);
+      if (!resolved || (!resolved.videoStreams?.length && !resolved.audioStreams?.length)) {
+        if (resolved?.requiresSignIn) {
+          return res.status(403).json({
+            error:
+              resolved.playabilityReason === 'AGE_RESTRICTED'
+                ? 'This video is age-restricted by YouTube. Add your YouTube session cookies in Sign In / Profile.'
+                : 'YouTube requested sign-in verification for this video or server IP. Add your YouTube session cookies in Sign In / Profile.',
+            code: 'YT_BOT_CHECK'
+          });
+        }
+        return res.status(502).json({ error: 'Unable to resolve downloadable streams for this video right now.' });
+      }
+
+      let chosen: any = null;
+      if (audioOnly) {
+        const audioPool = (resolved.audioStreams || []).filter((a: any) => a?.url);
+        const match = audioPool.filter((a: any) =>
+          ext === 'webm' ? /webm|opus/i.test(a.mimeType || '') : /mp4|m4a/i.test(a.mimeType || '')
+        );
+        chosen = (match.length > 0 ? match : audioPool).sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+      } else {
+        const vidPool = (resolved.videoStreams || []).filter((v: any) => v?.url);
+        const muxed = vidPool
+          .filter((v: any) => !v.isVideoOnly && /mp4/i.test(v.mimeType || '') && v.height <= maxHeight)
+          .sort((a: any, b: any) => b.height - a.height || (b.bitrate || 0) - (a.bitrate || 0));
+        const anyMuxed = vidPool
+          .filter((v: any) => !v.isVideoOnly && /mp4/i.test(v.mimeType || ''))
+          .sort((a: any, b: any) => b.height - a.height || (b.bitrate || 0) - (a.bitrate || 0));
+        chosen = muxed[0] || anyMuxed[0] || null;
+      }
+
+      if (!chosen?.url || !isAllowedMediaHost(chosen.url)) {
+        return res.status(404).json({ error: 'No directly streamable format available on serverless runtime.' });
+      }
+
+      const clientType = String(chosen.clientType || '').toUpperCase();
+      const clientUaMap: Record<string, string> = {
+        ANDROID_VR: ANDROID_VR_USER_AGENT,
+        ANDROID: `com.google.android.youtube/${ANDROID_CLIENT_VERSION} (Linux; U; Android 15) gzip`,
+        IOS: `com.google.ios.youtube/${IOS_CLIENT_VERSION} (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)`,
+        TVHTML5_SIMPLY_EMBEDDED_PLAYER:
+          'Mozilla/5.0 (Cobalt/23.lts.2.309559-gold) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        WEB: DESKTOP_USER_AGENT
+      };
+      const isMobile = clientType === 'IOS' || clientType === 'ANDROID' || clientType === 'ANDROID_VR';
+      const buildHeaders = (withOrigin: boolean): Record<string, string> => {
+        const h: Record<string, string> = {
+          'User-Agent': clientUaMap[clientType] || DESKTOP_USER_AGENT,
+          Accept: '*/*',
+          'Accept-Encoding': 'identity'
+        };
+        if (withOrigin) {
+          h.Referer = 'https://www.youtube.com/';
+          h.Origin = 'https://www.youtube.com';
+        }
+        return h;
+      };
+
+      const controller = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) controller.abort();
+      });
+      let upstream = await fetch(chosen.url, { headers: buildHeaders(!isMobile), signal: controller.signal });
+      if (upstream.status === 403) {
+        upstream = await fetch(chosen.url, { headers: buildHeaders(isMobile), signal: controller.signal });
+      }
+      if (!upstream.ok || !upstream.body) {
+        return res.status(upstream.status || 502).json({ error: `Upstream HTTP ${upstream.status}` });
+      }
+      const ct =
+        inferMediaContentType(chosen.url, upstream.headers.get('content-type')) ||
+        (audioOnly ? (ext === 'webm' ? 'audio/webm' : 'audio/mp4') : 'video/mp4');
+      const len = upstream.headers.get('content-length');
+      res.setHeader('Content-Type', ct);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-LiveTube-Engine', 'vercel-serverless');
+      if (len) res.setHeader('Content-Length', len);
+      Readable.fromWeb(upstream.body as any).pipe(res);
+    } catch (e: any) {
+      if (e?.name === 'AbortError') return;
+      if (!res.headersSent) {
+        res.status(502).json({ error: e?.message || 'Download stream failed.' });
+      }
+    }
+  };
+
+  app.get('/api/download-hd', (req, res) => {
+    void handleServerlessDownload(req, res);
+  });
+
+  app.get('/api/ytdlp/download', (req, res) => {
+    void handleServerlessDownload(req, res);
   });
 
   app.get('/api/proxy-download', async (req, res) => {

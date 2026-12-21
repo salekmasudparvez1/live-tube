@@ -979,10 +979,20 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                   <button
                     type="button"
                     onClick={onOpenAuth}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--lt-primary)] text-white text-xs font-bold hover:opacity-90 transition-opacity"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--lt-primary)] text-white text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
                   >
                     <KeyRound className="w-3.5 h-3.5" />
                     <span>Add YouTube Session</span>
+                  </button>
+                )}
+                {nextVideo && (
+                  <button
+                    type="button"
+                    onClick={onPlayNext}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/14 hover:bg-white/22 ring-1 ring-white/18 text-white text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    <SkipForward className="w-3.5 h-3.5" />
+                    <span>Skip to Next</span>
                   </button>
                 )}
               </div>

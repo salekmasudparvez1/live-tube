@@ -24,6 +24,7 @@ import {
   ChannelRouteParams,
   DownloadEntity,
   HomeCategory,
+  PlaylistDetail,
   PlaylistEntity,
   PlaylistItemEntity,
   RouteTab,
@@ -45,6 +46,7 @@ import {
   apiFetchChannel,
   apiFetchFeed,
   apiFetchPersonalizedFeed,
+  apiFetchPlaylist,
   apiFetchSponsorSegments,
   apiFetchStreamDetails,
   apiFetchSubscriptionFeed,
@@ -205,6 +207,12 @@ export function App() {
   const [offlineMediaUrl, setOfflineMediaUrl] = useState<string | null>(null);
   const [offlineFormatLabel, setOfflineFormatLabel] = useState<string | null>(null);
   const offlineObjectUrlRef = useRef<string | null>(null);
+  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
+  const [activePlaylistIndexHint, setActivePlaylistIndexHint] = useState<number | null>(null);
+  const [activePlaylist, setActivePlaylist] = useState<PlaylistDetail | null>(null);
+  const [activePlaylistLoading, setActivePlaylistLoading] = useState(false);
+  const [activePlaylistError, setActivePlaylistError] = useState<string | null>(null);
+  const activePlaylistReqRef = useRef(0);
 
   // Offline storage & Library tab & URL sync state
   const [libraryTab, setLibraryTab] = useState<LibrarySubTab>('channels');
@@ -460,9 +468,55 @@ export function App() {
     setStorageInfo(est);
   }, []);
 
+  const clearActivePlaylist = useCallback(() => {
+    activePlaylistReqRef.current += 1;
+    setActivePlaylistId(null);
+    setActivePlaylistIndexHint(null);
+    setActivePlaylist(null);
+    setActivePlaylistLoading(false);
+    setActivePlaylistError(null);
+  }, []);
+
+  const loadWatchPlaylist = useCallback(
+    async (playlistId: string, indexHint?: number | null) => {
+      const cleanId = playlistId.trim();
+      if (!cleanId) return;
+      const reqId = ++activePlaylistReqRef.current;
+      setActivePlaylistId(cleanId);
+      if (typeof indexHint === 'number' && indexHint > 0) {
+        setActivePlaylistIndexHint(indexHint);
+      }
+      setActivePlaylistLoading(true);
+      setActivePlaylistError(null);
+      try {
+        const detail = await apiFetchPlaylist(cleanId, settings.apiInstanceUrl);
+        if (activePlaylistReqRef.current !== reqId) return;
+        setActivePlaylist(detail);
+        setActivePlaylistError(null);
+      } catch (err: any) {
+        if (activePlaylistReqRef.current !== reqId) return;
+        setActivePlaylist(null);
+        setActivePlaylistError(err?.message || 'Unable to load playlist queue.');
+      } finally {
+        if (activePlaylistReqRef.current === reqId) {
+          setActivePlaylistLoading(false);
+        }
+      }
+    },
+    [settings.apiInstanceUrl]
+  );
+
   // Upsert watch history & open player (automatically checks IndexedDB for offline playback!)
   const handlePlayVideo = useCallback(
-    async (video: VideoItem, audioOnly = false, offlineDownloadId?: string) => {
+    async (
+      video: VideoItem,
+      audioOnly = false,
+      offlineDownloadId?: string,
+      keepPlaylist = false
+    ) => {
+      if (!keepPlaylist) {
+        clearActivePlaylist();
+      }
       const existingHistory = watchHistory.find((h) => h.videoId === video.id);
       const resumeMs =
         existingHistory &&
@@ -545,6 +599,7 @@ export function App() {
       setPlayerLoading(false);
     },
     [
+      clearActivePlaylist,
       currentVideo,
       downloads,
       setActiveOfflineBlob,
@@ -557,8 +612,8 @@ export function App() {
 
   const handlePlayPrevious = useCallback(() => {
     const prev = playHistoryStackRef.current.shift();
-    if (prev) handlePlayVideo(prev, playerAudioOnly);
-  }, [handlePlayVideo, playerAudioOnly]);
+    if (prev) handlePlayVideo(prev, playerAudioOnly, undefined, Boolean(activePlaylistId));
+  }, [activePlaylistId, handlePlayVideo, playerAudioOnly]);
 
   // Open channel view
   const handleOpenChannel = useCallback(
@@ -718,11 +773,31 @@ export function App() {
     setUrlResolving(true);
     setUrlError(null);
     try {
+      // Detect pasted watch URLs carrying ?list= (YouTube or LiveTube) to preserve playlist queue
+      let pastedListId: string | undefined;
+      let pastedListIdx: number | undefined;
+      try {
+        const parsedPasteUrl = new URL(val);
+        const listParam = parsedPasteUrl.searchParams.get('list')?.trim();
+        const idxRaw = parseInt(parsedPasteUrl.searchParams.get('index') || '', 10);
+        if (listParam && /^[A-Za-z0-9_-]{8,80}$/.test(listParam)) {
+          pastedListId = listParam;
+          if (Number.isFinite(idxRaw) && idxRaw > 0) pastedListIdx = idxRaw;
+        }
+      } catch {
+        // non-URL input
+      }
+
       const resolved = await apiResolveDirectInput(val);
       if (resolved.type === 'video' && resolved.video) {
         setShowUrlModal(false);
         setUrlInput('');
-        handlePlayVideo(resolved.video, false);
+        if (pastedListId) {
+          void loadWatchPlaylist(pastedListId, pastedListIdx ?? null);
+          void handlePlayVideo(resolved.video, false, undefined, true);
+        } else {
+          void handlePlayVideo(resolved.video, false);
+        }
       } else if (resolved.type === 'channel' && resolved.channel) {
         setShowUrlModal(false);
         setUrlInput('');
@@ -839,7 +914,12 @@ export function App() {
           viewsCount: -1,
           publishedText: ''
         };
-        void handlePlayVideo(videoStub, parsed.audioOnly, existingDl?.id);
+        if (parsed.playlistId) {
+          void loadWatchPlaylist(parsed.playlistId, parsed.playlistIndex ?? null);
+        } else {
+          clearActivePlaylist();
+        }
+        void handlePlayVideo(videoStub, parsed.audioOnly, existingDl?.id, Boolean(parsed.playlistId));
         return;
       }
       setPlayerMinimized((prev) => (currentVideo ? true : prev));
@@ -891,8 +971,18 @@ export function App() {
   useEffect(() => {
     if (!initialHydratedRef.current) return;
     const isExpandedWatch = Boolean(currentVideo) && !playerMinimized;
+    const matchedQueueIdx =
+      activePlaylist && currentVideo
+        ? activePlaylist.videos.findIndex((item) => item.id === currentVideo.id)
+        : -1;
+    const urlListId = activePlaylist?.id || activePlaylistId || undefined;
+    const urlListIndex = urlListId
+      ? matchedQueueIdx >= 0
+        ? matchedQueueIdx + 1
+        : activePlaylistIndexHint ?? undefined
+      : undefined;
     const targetUrl = isExpandedWatch && currentVideo
-      ? buildWatchUrl(currentVideo.id, playerAudioOnly)
+      ? buildWatchUrl(currentVideo.id, playerAudioOnly, urlListId, urlListIndex)
       : buildAppUrl({
           route: activeRoute,
           homeCategory,
@@ -932,7 +1022,10 @@ export function App() {
     currentVideo,
     streamDetails,
     playerMinimized,
-    playerAudioOnly
+    playerAudioOnly,
+    activePlaylist,
+    activePlaylistId,
+    activePlaylistIndexHint
   ]);
 
   const executeOfflineDownload = useCallback(
@@ -1746,6 +1839,9 @@ export function App() {
                     })
                     .catch(() => {});
                 }
+                if (activePlaylistId) {
+                  void loadWatchPlaylist(activePlaylistId, activePlaylistIndexHint);
+                }
                 if (summary.active) {
                   showToast('YouTube session saved for playback & downloads');
                 }
@@ -1805,6 +1901,21 @@ export function App() {
         subscriptions={subscriptions}
         playlists={playlists}
         playlistItemsCountById={playlistItemsCountById}
+        activePlaylist={activePlaylist}
+        activePlaylistId={activePlaylistId}
+        activePlaylistIndexHint={activePlaylistIndexHint}
+        activePlaylistLoading={activePlaylistLoading}
+        activePlaylistError={activePlaylistError}
+        onClearPlaylist={clearActivePlaylist}
+        onRetryPlaylist={() => {
+          if (activePlaylistId) {
+            void loadWatchPlaylist(activePlaylistId, activePlaylistIndexHint);
+          }
+        }}
+        onPlayPlaylistVideo={(v, audioOnly, idx1Based) => {
+          if (idx1Based && idx1Based > 0) setActivePlaylistIndexHint(idx1Based);
+          void handlePlayVideo(v, Boolean(audioOnly), undefined, true);
+        }}
         onMinimize={setPlayerMinimized}
         onClose={() => {
           setActiveOfflineBlob(null, null);
@@ -1812,6 +1923,7 @@ export function App() {
           setStreamDetails(null);
           setSponsorSegments([]);
           setPlayerMinimized(false);
+          clearActivePlaylist();
         }}
         onToggleAudioOnly={setPlayerAudioOnly}
         onPlayVideo={handlePlayVideo}
@@ -1835,7 +1947,7 @@ export function App() {
         }}
         onRetryStream={() => {
           if (currentVideo) {
-            void handlePlayVideo(currentVideo, playerAudioOnly);
+            void handlePlayVideo(currentVideo, playerAudioOnly, undefined, Boolean(activePlaylistId));
           }
         }}
         onNotify={showToast}
