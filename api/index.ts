@@ -762,8 +762,84 @@ async function fetchInnerTubeNext(videoId: string) {
   };
 }
 
-export async function fetchInnerTubePlayer(videoId: string) {
-  const clients = [
+const MAX_USER_COOKIE_BYTES = 64 * 1024;
+
+export function parseIncomingYtCookiesHeader(headerValue: unknown): string | undefined {
+  const rawB64 = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+  if (typeof rawB64 !== 'string') return undefined;
+  const compact = rawB64.trim().replace(/\s+/g, '');
+  if (!compact || compact.length > MAX_USER_COOKIE_BYTES * 2) return undefined;
+  let decoded = '';
+  try {
+    decoded = Buffer.from(compact, 'base64').toString('utf8').trim();
+  } catch {
+    return undefined;
+  }
+  if (!decoded || Buffer.byteLength(decoded, 'utf8') > MAX_USER_COOKIE_BYTES) return undefined;
+
+  const pairs: string[] = [];
+  const looksNetscape =
+    decoded.includes('# Netscape HTTP Cookie File') ||
+    decoded.split(/\r?\n/).some((rawLine) => {
+      const line = rawLine.replace(/^#HttpOnly_/, '');
+      const t = line.trim();
+      if (!t || t.startsWith('#')) return false;
+      const cols = line.split('\t');
+      return cols.length >= 7 && (cols[1] === 'TRUE' || cols[1] === 'FALSE');
+    });
+
+  if (looksNetscape) {
+    for (const rawLine of decoded.split(/\r?\n/)) {
+      const line = rawLine.replace(/^#HttpOnly_/, '');
+      const t = line.trim();
+      if (!t || t.startsWith('#')) continue;
+      const cols = line.split('\t');
+      if (cols.length < 7) continue;
+      const domain = cols[0].toLowerCase();
+      if (domain && !domain.includes('youtube.com') && !domain.includes('google.com')) continue;
+      const name = cols[5].replace(/[\r\n;=]/g, '').trim();
+      const val = cols[6].replace(/[\r\n;]/g, '').trim();
+      if (name && val && /^[a-zA-Z0-9._-]+$/.test(name)) {
+        pairs.push(`${name}=${val}`);
+      }
+    }
+  } else {
+    const clean = decoded.replace(/^cookie:\s*/i, '');
+    for (const part of clean.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const name = part.slice(0, idx).replace(/[\r\n]/g, '').trim();
+      const val = part.slice(idx + 1).replace(/[\r\n;]/g, '').trim();
+      if (name && val && /^[a-zA-Z0-9._-]+$/.test(name)) {
+        pairs.push(`${name}=${val}`);
+      }
+    }
+  }
+  return pairs.length > 0 ? pairs.join('; ') : undefined;
+}
+
+async function buildSapisidHashAuth(cookieHeader: string | undefined): Promise<string | undefined> {
+  if (!cookieHeader || !globalThis.crypto?.subtle) return undefined;
+  const match = cookieHeader.match(/(?:^|;\s*)(?:__Secure-3PAPISID|SAPISID|__Secure-1PAPISID)=([^;]+)/);
+  const sapisid = match?.[1]?.trim();
+  if (!sapisid) return undefined;
+  try {
+    const ts = Math.floor(Date.now() / 1000);
+    const origin = 'https://www.youtube.com';
+    const data = new TextEncoder().encode(`${ts} ${sapisid} ${origin}`);
+    const digest = await globalThis.crypto.subtle.digest('SHA-1', data);
+    const hex = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return `SAPISIDHASH ${ts}_${hex}`;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function fetchInnerTubePlayer(videoId: string, userCookieHeader?: string) {
+  const sapisidAuth = await buildSapisidHashAuth(userCookieHeader);
+  const baseClients = [
     {
       name: 'ANDROID_VR',
       version: ANDROID_VR_VERSION,
@@ -793,8 +869,24 @@ export async function fetchInnerTubePlayer(videoId: string) {
       extra: {}
     }
   ];
+  // When user supplied authenticated YouTube session cookies, also try WEB client
+  // with SAPISIDHASH so age-restricted videos can unlock reliably.
+  const clients = userCookieHeader
+    ? [
+        {
+          name: 'WEB',
+          version: WEB_CLIENT_VERSION,
+          id: '1',
+          ua: DESKTOP_USER_AGENT,
+          extra: {}
+        },
+        ...baseClients
+      ]
+    : baseClients;
 
   let sawLoginRequired = false;
+  let playabilityReason: 'AGE_RESTRICTED' | 'BOT_CHECK' | 'LOGIN_REQUIRED' | 'UNAVAILABLE' | null = null;
+  let playabilityMessage: string | null = null;
   const fetchOne = async (c: (typeof clients)[number]) => {
     const payload: Record<string, any> = {
       context: {
@@ -813,17 +905,21 @@ export async function fetchInnerTubePlayer(videoId: string) {
       contentCheckOk: true,
       racyCheckOk: true
     };
-    const isWebLike = c.name === 'TVHTML5_SIMPLY_EMBEDDED_PLAYER';
+    const isWebLike = c.name === 'TVHTML5_SIMPLY_EMBEDDED_PLAYER' || c.name === 'WEB';
     const headers: Record<string, string> = {
       'User-Agent': c.ua,
       'X-YouTube-Client-Name': c.id,
       'X-YouTube-Client-Version': c.version,
-      Cookie: YOUTUBE_CONSENT_COOKIE,
+      Cookie: userCookieHeader || YOUTUBE_CONSENT_COOKIE,
       'Content-Type': 'application/json'
     };
     if (isWebLike) {
       headers.Origin = 'https://www.youtube.com';
       headers.Referer = 'https://www.youtube.com/';
+      if (sapisidAuth) {
+        headers.Authorization = sapisidAuth;
+        headers['X-Origin'] = 'https://www.youtube.com';
+      }
     }
     const res = await fetchWithTimeout(
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
@@ -836,12 +932,33 @@ export async function fetchInnerTubePlayer(videoId: string) {
     );
     if (!res.ok) throw new Error(`${c.name} HTTP ${res.status}`);
     const root = await res.json();
-    const status = root?.playabilityStatus?.status;
+    const ps = root?.playabilityStatus;
+    const status = ps?.status;
     if (status === 'LOGIN_REQUIRED') {
       sawLoginRequired = true;
+      const reasonText = String(ps?.reason || '').trim();
+      if (/age|inappropriate/i.test(reasonText) || ps?.desktopLegacyAgeGateReason) {
+        playabilityReason = 'AGE_RESTRICTED';
+        playabilityMessage =
+          reasonText || 'This video is age-restricted by YouTube and requires a signed-in YouTube session.';
+      } else if (/not a bot/i.test(reasonText)) {
+        if (!playabilityReason) {
+          playabilityReason = 'BOT_CHECK';
+          playabilityMessage = 'YouTube requested sign-in verification for this server IP.';
+        }
+      } else if (!playabilityReason) {
+        playabilityReason = 'LOGIN_REQUIRED';
+        playabilityMessage = reasonText || 'YouTube requires sign-in to play this video.';
+      }
       throw new Error(`${c.name} LOGIN_REQUIRED`);
     }
-    if (status && status !== 'OK') throw new Error(`${c.name} ${status}`);
+    if (status && status !== 'OK') {
+      if (!playabilityReason && status === 'ERROR') {
+        playabilityReason = 'UNAVAILABLE';
+        playabilityMessage = String(ps?.reason || 'This video is unavailable on YouTube.');
+      }
+      throw new Error(`${c.name} ${status}`);
+    }
     const streaming = root?.streamingData;
     if (!streaming) throw new Error(`${c.name} no streamingData`);
     const vd = root?.videoDetails || {};
@@ -930,8 +1047,16 @@ export async function fetchInnerTubePlayer(videoId: string) {
     .map((r) => r.value);
 
   if (successes.length === 0) {
-    return sawLoginRequired
-      ? { videoId, videoStreams: [], audioStreams: [], hlsUrl: null, requiresSignIn: true }
+    return sawLoginRequired || playabilityReason
+      ? {
+          videoId,
+          videoStreams: [],
+          audioStreams: [],
+          hlsUrl: null,
+          requiresSignIn: sawLoginRequired,
+          playabilityReason,
+          playabilityMessage
+        }
       : null;
   }
 
@@ -1823,10 +1948,14 @@ export function createApiApp() {
     }
     const instance = String(req.query.instance || DEFAULT_PIPED_INSTANCES[0]);
     const safeInstance = isAllowedInstanceUrl(instance) ? instance : DEFAULT_PIPED_INSTANCES[0];
+    const userCookieHeader = parseIncomingYtCookiesHeader(req.headers['x-youtube-cookies']);
+    if (userCookieHeader) {
+      res.setHeader('Cache-Control', 'private, no-store');
+    }
 
     const [nextRes, playerRes, pipedRes] = await Promise.allSettled([
       fetchInnerTubeNext(videoId),
-      fetchInnerTubePlayer(videoId),
+      fetchInnerTubePlayer(videoId, userCookieHeader),
       fetchPipedJson(safeInstance, `/streams/${videoId}`, 5000)
     ]);
 
@@ -1968,7 +2097,9 @@ export function createApiApp() {
       audioStreams: mergedAudioStreams,
       relatedVideos: Array.from(relatedMap.values()),
       sourceInstance: bestStreamSource?.sourceInstance || 'YouTube Live Embed',
-      requiresSignIn: !bestStreamSource && mergedAudioStreams.length === 0 && Boolean(playerStreams?.requiresSignIn)
+      requiresSignIn: !bestStreamSource && mergedAudioStreams.length === 0 && Boolean(playerStreams?.requiresSignIn),
+      playabilityReason: !bestStreamSource && mergedAudioStreams.length === 0 ? playerStreams?.playabilityReason || null : null,
+      playabilityMessage: !bestStreamSource && mergedAudioStreams.length === 0 ? playerStreams?.playabilityMessage || null : null
     });
   });
 

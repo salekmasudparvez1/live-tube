@@ -6,8 +6,10 @@ import {
   ChevronRight,
   Copy,
   Expand,
+  ExternalLink,
   FastForward,
   Headphones,
+  KeyRound,
   Loader2,
   Lock,
   LockOpen,
@@ -97,6 +99,12 @@ interface CinemaPlayerProps {
   embedHost: string;
   nativeVideoSrc: string;
   stats: CinemaStats;
+  embedErrorCode?: number | null;
+  requiresSignIn?: boolean;
+  playabilityReason?: 'AGE_RESTRICTED' | 'BOT_CHECK' | 'LOGIN_REQUIRED' | 'UNAVAILABLE' | null;
+  playabilityMessage?: string | null;
+  onOpenAuth?: () => void;
+  onRetryStream?: () => void;
   nativeVideoRef: React.RefObject<HTMLVideoElement | null>;
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
   viewportContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -208,6 +216,12 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
   embedHost,
   nativeVideoSrc,
   stats,
+  embedErrorCode = null,
+  requiresSignIn = false,
+  playabilityReason = null,
+  playabilityMessage = null,
+  onOpenAuth,
+  onRetryStream,
   nativeVideoRef,
   iframeRef,
   viewportContainerRef,
@@ -279,8 +293,15 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
   const settingsRef = useRef<HTMLDivElement | null>(null);
 
   const isEmbedEngine = !isAudioOnly && engineMode !== 'HTML5_NATIVE';
+  const isRestrictedBlocked =
+    isEmbedEngine &&
+    !interactiveEmbed &&
+    !offlineMediaUrl &&
+    !hasStartedPlayback &&
+    (embedErrorCode !== null || Boolean(requiresSignIn));
   const showCustomShield =
     !isCompactPopup &&
+    !isRestrictedBlocked &&
     (isScreenLocked || (!isAudioOnly && (!isEmbedEngine || !interactiveEmbed)));
 
   const toggleScreenLock = useCallback(
@@ -324,21 +345,36 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
   const revealControls = useCallback(() => {
     setControlsVisible(true);
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-    if (isPlaying && !settingsOpen && !isScrubbing && !hasEnded) {
+    if (
+      isPlaying &&
+      (!isEmbedEngine || hasStartedPlayback) &&
+      !isRestrictedBlocked &&
+      !settingsOpen &&
+      !isScrubbing &&
+      !hasEnded
+    ) {
       hideTimerRef.current = window.setTimeout(() => {
         setControlsVisible(false);
       }, 2600);
     }
-  }, [isPlaying, settingsOpen, isScrubbing, hasEnded]);
+  }, [isPlaying, isEmbedEngine, hasStartedPlayback, isRestrictedBlocked, settingsOpen, isScrubbing, hasEnded]);
 
   useEffect(() => {
-    if (!isPlaying || settingsOpen || isScrubbing || hasEnded || isAudioOnly) {
+    if (
+      !isPlaying ||
+      (isEmbedEngine && !hasStartedPlayback) ||
+      isRestrictedBlocked ||
+      settingsOpen ||
+      isScrubbing ||
+      hasEnded ||
+      isAudioOnly
+    ) {
       setControlsVisible(true);
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     } else {
       revealControls();
     }
-  }, [isPlaying, settingsOpen, isScrubbing, hasEnded, isAudioOnly, revealControls]);
+  }, [isPlaying, isEmbedEngine, hasStartedPlayback, isRestrictedBlocked, settingsOpen, isScrubbing, hasEnded, isAudioOnly, revealControls]);
 
   useEffect(() => {
     setPipSupported(
@@ -632,12 +668,20 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
   }, [availableVideoStreams]);
 
   const showPosterIntroCurtain =
-    isEmbedEngine && !interactiveEmbed && !hasStartedPlayback && !isWaitingForStream;
+    isEmbedEngine && !interactiveEmbed && !isRestrictedBlocked && !hasStartedPlayback && !isWaitingForStream;
   const showPausedCinemaVeil =
-    isEmbedEngine && !interactiveEmbed && hasStartedPlayback && !isPlaying && !hasEnded && !isCompactPopup;
+    isEmbedEngine && !interactiveEmbed && !isRestrictedBlocked && hasStartedPlayback && !isPlaying && !hasEnded && !isCompactPopup;
   const shouldHideChrome =
     isScreenLocked ||
-    (!isCompactPopup && !controlsVisible && isPlaying && !settingsOpen && !contextMenu && !hasEnded && !isAudioOnly);
+    (!isCompactPopup &&
+      !isRestrictedBlocked &&
+      !controlsVisible &&
+      isPlaying &&
+      (!isEmbedEngine || hasStartedPlayback) &&
+      !settingsOpen &&
+      !contextMenu &&
+      !hasEnded &&
+      !isAudioOnly);
 
   return (
     <div className={`relative w-full h-full ${isTheater ? 'max-h-[76vh]' : ''}`}>
@@ -887,6 +931,84 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
           </div>
         )}
 
+        {/* === AGE-RESTRICTED / EMBED BLOCKED RECOVERY CARD === */}
+        {isRestrictedBlocked && !isCompactPopup && (
+          <div
+            data-no-drag="true"
+            className="absolute inset-0 z-30 flex items-center justify-center p-4 sm:p-6 bg-[#07070a]/92 backdrop-blur-md"
+          >
+            <img
+              src={video.thumbnailUrl}
+              alt=""
+              aria-hidden="true"
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover opacity-18 blur-xl pointer-events-none"
+            />
+            <div className="relative z-10 max-w-md w-full rounded-2xl bg-[#121318]/92 border border-white/12 p-5 sm:p-6 text-center text-white shadow-2xl space-y-3.5">
+              <div className="mx-auto w-11 h-11 rounded-full bg-[var(--lt-primary)]/20 text-[var(--lt-primary)] flex items-center justify-center">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base sm:text-lg font-display font-bold leading-snug">
+                  {playabilityReason === 'AGE_RESTRICTED'
+                    ? 'Age-restricted on YouTube'
+                    : playabilityReason === 'BOT_CHECK'
+                    ? 'Sign-in verification required'
+                    : embedErrorCode
+                    ? `Embedded playback blocked (code ${embedErrorCode})`
+                    : 'Sign-in required to play'}
+                </h3>
+                <p className="text-xs sm:text-sm text-white/75 leading-relaxed">
+                  {playabilityMessage ||
+                    (playabilityReason === 'AGE_RESTRICTED'
+                      ? 'YouTube blocks age-restricted videos in embedded players without a signed-in YouTube session.'
+                      : 'YouTube restricted playing this video inside an embedded frame.')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <a
+                  href={`https://www.youtube.com/watch?v=${video.id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-[#0f0f0f] text-xs font-bold hover:bg-white/90 transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Watch on YouTube</span>
+                </a>
+                {onOpenAuth && (
+                  <button
+                    type="button"
+                    onClick={onOpenAuth}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--lt-primary)] text-white text-xs font-bold hover:opacity-90 transition-opacity"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Add YouTube Session</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-white/70 pt-0.5">
+                <button
+                  type="button"
+                  onClick={onToggleInteractiveEmbed}
+                  className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/18 text-white/90 transition-colors"
+                >
+                  Show native embed
+                </button>
+                {onRetryStream && (
+                  <button
+                    type="button"
+                    onClick={onRetryStream}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/10 hover:bg-white/18 text-white/90 transition-colors"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Retry</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* === SMART GESTURE SHIELD (Touch = toggle HUD, Mouse = Play/Pause, Double-Tap = Seek, Locked = shield all) === */}
         {showCustomShield && !hasEnded && !showPosterIntroCurtain && !showPausedCinemaVeil && (
           <div
@@ -920,11 +1042,12 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
           </div>
         )}
 
-        {/* === RESPONSIVE CENTER TRANSPORT (Prevents mis-taps on mobile & tablet!) === */}
+        {/* === RESPONSIVE CENTER TRANSPORT (Mobile rewind/play/forward + desktop paused center button) === */}
         {!isCompactPopup &&
           !isScreenLocked &&
           !isAudioOnly &&
           !hasEnded &&
+          !isRestrictedBlocked &&
           !showPosterIntroCurtain &&
           !showPausedCinemaVeil &&
           (!isEmbedEngine || !interactiveEmbed) &&
@@ -932,7 +1055,7 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
           !isBuffering && (
             <div
               data-no-drag="true"
-              className="pointer-events-none sm:hidden absolute inset-0 z-20 flex items-center justify-center gap-6"
+              className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center gap-6"
             >
               <button
                 type="button"
@@ -941,7 +1064,7 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                   triggerSeekRipple('left', 10);
                 }}
                 aria-label="Rewind 10 seconds"
-                className="pointer-events-auto w-11 h-11 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15 text-white flex items-center justify-center active:scale-95 transition-transform"
+                className="pointer-events-auto sm:hidden w-11 h-11 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15 text-white flex items-center justify-center active:scale-95 transition-transform"
               >
                 <RotateCcw className="w-5 h-5" />
               </button>
@@ -952,7 +1075,9 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                   triggerPlayToggleWithBurst();
                 }}
                 aria-label={isPlaying ? 'Pause' : 'Play'}
-                className="pointer-events-auto w-14 h-14 rounded-full bg-black/62 backdrop-blur-md ring-1 ring-white/25 text-white flex items-center justify-center active:scale-95 transition-transform shadow-xl"
+                className={`pointer-events-auto w-14 h-14 rounded-full bg-black/62 backdrop-blur-md ring-1 ring-white/25 text-white flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shadow-xl ${
+                  isPlaying ? 'sm:hidden' : 'flex'
+                }`}
               >
                 {isPlaying ? (
                   <Pause className="w-6 h-6 fill-current" />
@@ -967,7 +1092,7 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                   triggerSeekRipple('right', 10);
                 }}
                 aria-label="Forward 10 seconds"
-                className="pointer-events-auto w-11 h-11 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15 text-white flex items-center justify-center active:scale-95 transition-transform"
+                className="pointer-events-auto sm:hidden w-11 h-11 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15 text-white flex items-center justify-center active:scale-95 transition-transform"
               >
                 <RotateCw className="w-5 h-5" />
               </button>
@@ -1196,7 +1321,7 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
         )}
 
         {/* === BOTTOM FLOATING GLASS CONTROL DOCK (Responsive Studio Style) === */}
-        {!isCompactPopup && !showPosterIntroCurtain && !hasEnded && !isScreenLocked && (!isEmbedEngine || !interactiveEmbed) && (
+        {!isCompactPopup && !showPosterIntroCurtain && !isRestrictedBlocked && !hasEnded && !isScreenLocked && (!isEmbedEngine || !interactiveEmbed) && (
           <div
             data-no-drag="true"
             className={`absolute bottom-0 inset-x-0 z-20 px-1.5 sm:px-3.5 pb-1.5 sm:pb-3 pt-10 bg-gradient-to-t from-black/88 via-black/38 to-transparent transition-opacity duration-200 ${
@@ -1291,8 +1416,10 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
 
                 {/* Scrub Handle Knob */}
                 <div
-                  className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white shadow-[0_0_0_3px_rgba(255,0,51,0.38)] scale-0 group-hover:scale-100 transition-transform duration-150"
-                  style={{ left: `${progressPct}%`, transform: `translate(-50%, -50%) scale(${isScrubbing ? 1.15 : undefined})` }}
+                  className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-[0_0_0_3px_rgba(255,0,51,0.38)] transition-transform duration-150 ${
+                    isScrubbing ? 'scale-125' : 'scale-0 group-hover:scale-100'
+                  }`}
+                  style={{ left: `${progressPct}%` }}
                 />
               </div>
 
@@ -1360,9 +1487,15 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
 
                   {/* Volume Control with Smooth Expanding Slider */}
                   <div
-                    className="flex items-center gap-1"
+                    className="group/vol flex items-center gap-1"
                     onMouseEnter={() => setVolumeHovered(true)}
                     onMouseLeave={() => setVolumeHovered(false)}
+                    onFocus={() => setVolumeHovered(true)}
+                    onBlur={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setVolumeHovered(false);
+                      }
+                    }}
                   >
                     <button
                       type="button"
@@ -1382,7 +1515,7 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                     </button>
                     <div
                       className={`hidden sm:flex items-center overflow-hidden transition-all duration-200 ${
-                        volumeHovered ? 'w-20 opacity-100 pr-1' : 'w-0 opacity-0'
+                        volumeHovered ? 'w-20 opacity-100 pr-1' : 'w-0 opacity-0 group-focus-within/vol:w-20 group-focus-within/vol:opacity-100'
                       }`}
                     >
                       <input
@@ -1742,16 +1875,27 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
           </div>
         )}
 
-        {/* Escape pill only when user explicitly switched to native embed controls */}
+        {/* Escape controls when user explicitly switched to native embed controls */}
         {isEmbedEngine && interactiveEmbed && !isCompactPopup && !isScreenLocked && (
-          <button
-            type="button"
-            onClick={onToggleInteractiveEmbed}
-            className="absolute top-3 right-3 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 hover:bg-black/90 backdrop-blur-md ring-1 ring-white/20 text-[11px] font-medium text-white"
-          >
-            <MousePointerClick className="w-3.5 h-3.5" />
-            Return to Cinema Player
-          </button>
+          <div className="absolute top-3 right-3 z-30 flex items-center gap-1.5">
+            <a
+              href={`https://www.youtube.com/watch?v=${video.id}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 hover:bg-black/90 backdrop-blur-md ring-1 ring-white/20 text-[11px] font-medium text-white"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>YouTube</span>
+            </a>
+            <button
+              type="button"
+              onClick={onToggleInteractiveEmbed}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 hover:bg-black/90 backdrop-blur-md ring-1 ring-white/20 text-[11px] font-medium text-white"
+            >
+              <MousePointerClick className="w-3.5 h-3.5" />
+              Cinema Controls
+            </button>
+          </div>
         )}
 
         {/* === CUSTOM RIGHT-CLICK PRO CONTEXT MENU === */}

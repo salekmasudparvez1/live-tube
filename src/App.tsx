@@ -1738,6 +1738,18 @@ export function App() {
                 setAccount(profile);
                 showToast(`Saved profile "${profile.displayName}"`);
               }}
+              onSessionChanged={(summary) => {
+                if (currentVideo) {
+                  void apiFetchStreamDetails(currentVideo.id, settings.apiInstanceUrl)
+                    .then((details) => {
+                      setStreamDetails(details);
+                    })
+                    .catch(() => {});
+                }
+                if (summary.active) {
+                  showToast('YouTube session saved for playback & downloads');
+                }
+              }}
               onBack={() => navigateTo(previousRoute)}
             />
           )}
@@ -1816,6 +1828,15 @@ export function App() {
           setLibraryTab('downloads');
           setActiveRoute('library');
           setPlayerMinimized(true);
+        }}
+        onOpenAuth={() => {
+          setPlayerMinimized(true);
+          navigateTo('auth');
+        }}
+        onRetryStream={() => {
+          if (currentVideo) {
+            void handlePlayVideo(currentVideo, playerAudioOnly);
+          }
         }}
         onNotify={showToast}
       />

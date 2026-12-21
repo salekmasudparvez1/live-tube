@@ -26,6 +26,7 @@ import {
   YouTubeAccountProfile
 } from '../types/models';
 import { extractChannelIdFromUrl } from '../utils/format';
+import { getYtCookieRequestHeaders } from '../utils/ytSession';
 
 export const APP_VERSION = '1.1.0';
 export const APP_VERSION_LABEL = 'v1.1';
@@ -562,7 +563,9 @@ export async function apiResolveDirectInput(input: string): Promise<DirectInputR
 
 export async function apiFetchStreamDetails(videoId: string, instance: string): Promise<StreamDetails> {
   const params = new URLSearchParams({ instance });
-  const r = await fetch(`/api/stream/${encodeURIComponent(videoId)}?${params.toString()}`);
+  const r = await fetch(`/api/stream/${encodeURIComponent(videoId)}?${params.toString()}`, {
+    headers: getYtCookieRequestHeaders('/api/stream/')
+  });
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
     throw new Error(err.error || 'Failed to load video details');

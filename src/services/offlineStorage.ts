@@ -4,6 +4,8 @@
  * plays back cleanly offline with full seeking and background controls.
  */
 
+import { getYtCookieRequestHeaders } from '../utils/ytSession';
+
 const DB_NAME = 'livetube_offline_media_v1';
 const DB_VERSION = 1;
 const STORE_NAME = 'blobs';
@@ -460,7 +462,10 @@ async function fetchStreamWithProgress(
   signal: AbortSignal | undefined,
   onProgress?: (downloadedBytes: number, totalBytes: number) => void
 ): Promise<{ blob: Blob; mimeType: string; sizeBytes: number }> {
-  const res = await fetch(url, { signal });
+  const res = await fetch(url, {
+    signal,
+    headers: url.startsWith('/api/') ? getYtCookieRequestHeaders(url) : undefined
+  });
   const rawCt = res.headers.get('content-type') || '';
   if (!res.ok || isErrorContentType(rawCt)) {
     const msg = await readErrorFromResponse(res);

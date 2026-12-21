@@ -7,7 +7,7 @@ import { execFile, spawn } from 'child_process';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { fileURLToPath } from 'url';
-import { createApiApp, fetchInnerTubePlayer } from './api/index';
+import { createApiApp, fetchInnerTubePlayer, parseIncomingYtCookiesHeader } from './api/index';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -157,6 +157,95 @@ function getOptionalProxy(): string | undefined {
   return p;
 }
 
+const MAX_REQUEST_COOKIE_BYTES = 64 * 1024;
+
+interface RequestCookieContext {
+  filePath?: string;
+  cookieHeader?: string;
+  cleanup: () => void;
+}
+
+function writeRequestCookiesTempFile(headerValue: unknown): RequestCookieContext {
+  const noop = () => {};
+  const cookieHeader = parseIncomingYtCookiesHeader(headerValue);
+  if (!cookieHeader) {
+    return { cleanup: noop };
+  }
+  const rawB64 = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+  if (typeof rawB64 !== 'string') {
+    return { cookieHeader, cleanup: noop };
+  }
+  let decoded = '';
+  try {
+    decoded = Buffer.from(rawB64.trim().replace(/\s+/g, ''), 'base64').toString('utf8').trim();
+  } catch {
+    return { cookieHeader, cleanup: noop };
+  }
+  if (!decoded || Buffer.byteLength(decoded, 'utf8') > MAX_REQUEST_COOKIE_BYTES) {
+    return { cleanup: noop };
+  }
+
+  let netscapeContent = '';
+  const looksNetscape =
+    decoded.includes('# Netscape HTTP Cookie File') ||
+    decoded.split(/\r?\n/).some((rawLine) => {
+      const line = rawLine.replace(/^#HttpOnly_/, '');
+      const t = line.trim();
+      if (!t || t.startsWith('#')) return false;
+      const cols = line.split('\t');
+      return cols.length >= 7 && (cols[1] === 'TRUE' || cols[1] === 'FALSE');
+    });
+
+  if (looksNetscape) {
+    const safeLines = ['# Netscape HTTP Cookie File'];
+    for (const rawLine of decoded.split(/\r?\n/)) {
+      const isHttpOnly = rawLine.startsWith('#HttpOnly_');
+      const line = isHttpOnly ? rawLine.slice('#HttpOnly_'.length) : rawLine;
+      const t = line.trim();
+      if (!t || t.startsWith('#')) continue;
+      const cols = line.split('\t');
+      if (cols.length < 7) continue;
+      const domain = cols[0].toLowerCase();
+      if (domain && !domain.includes('youtube.com') && !domain.includes('google.com')) continue;
+      const joined = cols.slice(0, 7).map((c) => c.replace(/[\r\n]/g, '')).join('\t');
+      safeLines.push(isHttpOnly ? `#HttpOnly_${joined}` : joined);
+    }
+    if (safeLines.length <= 1) return { cookieHeader, cleanup: noop };
+    netscapeContent = safeLines.join('\n') + '\n';
+  } else {
+    const lines = ['# Netscape HTTP Cookie File'];
+    for (const pair of cookieHeader.split(';')) {
+      const idx = pair.indexOf('=');
+      if (idx <= 0) continue;
+      const name = pair.slice(0, idx).trim();
+      const val = pair.slice(idx + 1).trim();
+      if (name && val) {
+        lines.push(`.youtube.com\tTRUE\t/\tTRUE\t0\t${name}\t${val}`);
+      }
+    }
+    if (lines.length <= 1) return { cookieHeader, cleanup: noop };
+    netscapeContent = lines.join('\n') + '\n';
+  }
+
+  const dest = path.join(os.tmpdir(), `livetube_req_cookies_${crypto.randomBytes(10).toString('hex')}.txt`);
+  try {
+    fs.writeFileSync(dest, netscapeContent, { mode: 0o600 });
+    return {
+      filePath: dest,
+      cookieHeader,
+      cleanup: () => {
+        try {
+          fs.rmSync(dest, { force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    };
+  } catch {
+    return { cookieHeader, cleanup: noop };
+  }
+}
+
 const QUALITY_MAP: Record<
   string,
   { format: string; ext: string; maxHeight: number; contentType: string; audioOnly: boolean; mergeToMp4: boolean }
@@ -219,7 +308,11 @@ const QUALITY_MAP: Record<
   }
 };
 
-function buildBaseYtDlpArgs(info: YtDlpStatusInfo, client?: string): string[] {
+function buildBaseYtDlpArgs(
+  info: YtDlpStatusInfo,
+  client?: string,
+  overrideCookiesPath?: string
+): string[] {
   const args = [
     '--no-playlist',
     '--no-warnings',
@@ -230,7 +323,7 @@ function buildBaseYtDlpArgs(info: YtDlpStatusInfo, client?: string): string[] {
   if (info.ffmpegDir) {
     args.push('--ffmpeg-location', info.ffmpegDir);
   }
-  const cookiesPath = getOptionalCookiesPath();
+  const cookiesPath = overrideCookiesPath || getOptionalCookiesPath();
   if (cookiesPath) {
     args.push('--cookies', cookiesPath);
   }
@@ -455,9 +548,10 @@ async function handleSelfContainedHdDownload(
   safeFilename: string,
   ffmpegPath: string | undefined,
   signal: AbortSignal,
-  res: express.Response
+  res: express.Response,
+  userCookieHeader?: string
 ): Promise<HdDownloadOutcome> {
-  const resolved = await fetchInnerTubePlayer(videoId);
+  const resolved = await fetchInnerTubePlayer(videoId, userCookieHeader);
   if (!resolved) {
     return { ok: false, reason: 'unavailable' };
   }
@@ -615,6 +709,8 @@ async function createServer() {
     const safeFilename = `${safeBase || videoId}.${spec.ext}`;
 
     const info = await detectYtDlp();
+    const userCookieHeader = parseIncomingYtCookiesHeader(req.headers['x-youtube-cookies']);
+    res.setHeader('Cache-Control', 'private, no-store');
     const controller = new AbortController();
     res.on('close', () => {
       if (!res.writableEnded) controller.abort();
@@ -626,12 +722,13 @@ async function createServer() {
       safeFilename,
       info.ffmpegPath,
       controller.signal,
-      res
+      res,
+      userCookieHeader
     );
     if (!outcome.ok && !res.headersSent && !controller.signal.aborted) {
       if (outcome.reason === 'bot_check') {
         return res.status(403).json({
-          error: 'YouTube blocked anonymous downloads from this server IP. Configure YTDLP_COOKIES_BASE64 or YTDLP_PROXY on your server.',
+          error: 'YouTube requested sign-in verification for this video or server IP. Add your YouTube session cookies in Sign In / Profile, or configure YTDLP_COOKIES_BASE64 / YTDLP_PROXY on your server.',
           code: 'YT_BOT_CHECK'
         });
       }
@@ -659,6 +756,8 @@ async function createServer() {
     const safeFilename = `${safeBase || videoId}.${spec.ext}`;
     const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
+    res.setHeader('Cache-Control', 'private, no-store');
+    const reqCookies = writeRequestCookiesTempFile(req.headers['x-youtube-cookies']);
     const controller = new AbortController();
     res.on('close', () => {
       if (!res.writableEnded) controller.abort();
@@ -666,22 +765,27 @@ async function createServer() {
 
     // If yt-dlp binary is missing on this host, go straight to the built-in InnerTube + ffmpeg muxer
     if (!info.available || !info.binaryPath) {
-      const outcome = await handleSelfContainedHdDownload(
-        videoId,
-        spec,
-        safeFilename,
-        info.ffmpegPath,
-        controller.signal,
-        res
-      );
-      if (!outcome.ok && !res.headersSent && !controller.signal.aborted) {
-        if (outcome.reason === 'bot_check') {
-          return res.status(403).json({
-            error: 'YouTube blocked anonymous downloads from this server IP. Configure YTDLP_COOKIES_BASE64 or YTDLP_PROXY on your server.',
-            code: 'YT_BOT_CHECK'
-          });
+      try {
+        const outcome = await handleSelfContainedHdDownload(
+          videoId,
+          spec,
+          safeFilename,
+          info.ffmpegPath,
+          controller.signal,
+          res,
+          reqCookies.cookieHeader
+        );
+        if (!outcome.ok && !res.headersSent && !controller.signal.aborted) {
+          if (outcome.reason === 'bot_check') {
+            return res.status(403).json({
+              error: 'YouTube requested sign-in verification for this video or server IP. Add your YouTube session cookies in Sign In / Profile, or configure YTDLP_COOKIES_BASE64 / YTDLP_PROXY on your server.',
+              code: 'YT_BOT_CHECK'
+            });
+          }
+          return res.status(502).json({ error: 'Download failed for this video.' });
         }
-        return res.status(502).json({ error: 'Download failed for this video.' });
+      } finally {
+        reqCookies.cleanup();
       }
       return;
     }
@@ -689,14 +793,15 @@ async function createServer() {
     const tmpId = crypto.randomBytes(8).toString('hex');
     const tmpPrefix = path.join(os.tmpdir(), `livetube_ytdlp_${tmpId}`);
     const outTemplate = `${tmpPrefix}.%(ext)s`;
-    const clientsToTry = getOptionalCookiesPath() ? [''] : ['', 'android_vr,ios'];
+    const activeCookiesPath = reqCookies.filePath || getOptionalCookiesPath();
+    const clientsToTry = activeCookiesPath ? [''] : ['', 'android_vr,ios'];
     let lastStderr = '';
     let succeeded = false;
 
     try {
       for (const client of clientsToTry) {
         if (controller.signal.aborted) break;
-        const baseArgs = [...buildBaseYtDlpArgs(info, client || undefined), '-f', spec.format];
+        const baseArgs = [...buildBaseYtDlpArgs(info, client || undefined, reqCookies.filePath), '-f', spec.format];
         if (spec.mergeToMp4) {
           baseArgs.push('--merge-output-format', 'mp4');
         }
@@ -727,13 +832,14 @@ async function createServer() {
           safeFilename,
           info.ffmpegPath,
           controller.signal,
-          res
+          res,
+          reqCookies.cookieHeader
         );
         if (fallbackOutcome.ok) return;
         const mapped = classifyYtDlpError(lastStderr);
         const message =
           mapped.code === 'YT_BOT_CHECK' || fallbackOutcome.reason === 'bot_check'
-            ? 'YouTube is blocking anonymous downloads from this server IP (bot check). Add server cookies (YTDLP_COOKIES_BASE64) or proxy (YTDLP_PROXY), or try from a residential network.'
+            ? 'YouTube is blocking anonymous downloads from this server IP (bot check or age-restricted). Add your YouTube session cookies in Sign In / Profile, or set YTDLP_COOKIES_BASE64 / YTDLP_PROXY on your server.'
             : mapped.message;
         if (!res.headersSent) {
           return res.status(mapped.status).json({ error: message, code: mapped.code });
@@ -789,6 +895,8 @@ async function createServer() {
       if (!res.headersSent) {
         res.status(500).json({ error: err?.message || 'Download execution failed.' });
       }
+    } finally {
+      reqCookies.cleanup();
     }
   });
 

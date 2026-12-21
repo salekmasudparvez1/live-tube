@@ -98,6 +98,8 @@ export interface StreamDetails {
   relatedVideos: VideoItem[];
   sourceInstance: string;
   requiresSignIn: boolean;
+  playabilityReason?: 'AGE_RESTRICTED' | 'BOT_CHECK' | 'LOGIN_REQUIRED' | 'UNAVAILABLE' | null;
+  playabilityMessage?: string | null;
 }
 
 export type HomeCategory =

@@ -1,37 +1,222 @@
-import React, { useState } from 'react';
-import { ArrowLeft, Lock, ShieldCheck } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  KeyRound,
+  Lock,
+  ShieldCheck,
+  Trash2,
+  Upload
+} from 'lucide-react';
 import { YouTubeAccountProfile } from '../types/models';
+import {
+  clearStoredYtCookies,
+  getYtSessionSummary,
+  saveStoredYtCookies,
+  YtSessionSummary
+} from '../utils/ytSession';
 
 interface AuthViewProps {
   profile: YouTubeAccountProfile;
   onSaveProfile: (profile: YouTubeAccountProfile) => void;
+  onSessionChanged?: (summary: YtSessionSummary) => void;
   onBack: () => void;
 }
 
-export const AuthView: React.FC<AuthViewProps> = ({ profile, onSaveProfile, onBack }) => {
+export const AuthView: React.FC<AuthViewProps> = ({
+  profile,
+  onSaveProfile,
+  onSessionChanged,
+  onBack
+}) => {
   const [displayName, setDisplayName] = useState(profile.displayName || '');
   const [handle, setHandle] = useState(profile.emailOrHandle || '');
+  const [cookieInput, setCookieInput] = useState('');
+  const [sessionSummary, setSessionSummary] = useState<YtSessionSummary>(() => getYtSessionSummary());
+  const [cookieStatus, setCookieStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleSaveCookies = (raw: string) => {
+    setCookieStatus(null);
+    try {
+      const next = saveStoredYtCookies(raw);
+      setSessionSummary(next);
+      setCookieInput('');
+      setCookieStatus({
+        kind: 'success',
+        text: next.hasAuthCookie
+          ? `Saved ${next.cookieCount} YouTube session cookies. Age-restricted videos and downloads will now use this session.`
+          : `Saved ${next.cookieCount} cookies, though no signed-in YouTube auth cookie (SAPISID / SID) was detected.`
+      });
+      onSessionChanged?.(next);
+    } catch (e: any) {
+      setCookieStatus({
+        kind: 'error',
+        text: e?.message || 'Could not parse YouTube cookies.'
+      });
+    }
+  };
+
+  const handleClearCookies = () => {
+    clearStoredYtCookies();
+    const empty: YtSessionSummary = {
+      active: false,
+      format: 'none',
+      cookieCount: 0,
+      hasAuthCookie: false
+    };
+    setSessionSummary(empty);
+    setCookieInput('');
+    setCookieStatus({
+      kind: 'success',
+      text: 'YouTube session cookies removed from this device.'
+    });
+    onSessionChanged?.(empty);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      handleSaveCookies(text);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    };
+    reader.onerror = () => {
+      setCookieStatus({ kind: 'error', text: 'Failed to read selected file.' });
+    };
+    reader.readAsText(file);
+  };
 
   return (
-    <div className="max-w-lg mx-auto px-4 py-8 pb-28">
+    <div className="max-w-xl mx-auto px-4 py-8 pb-28 space-y-5">
       <button
         type="button"
         onClick={onBack}
-        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] mb-6"
+        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)]"
       >
         <ArrowLeft className="w-4 h-4" />
         <span>Back</span>
       </button>
 
+      {/* YouTube Session Cookies Card (for age-restricted playback + yt-dlp downloads) */}
+      <div className="rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] p-6 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-full bg-[var(--lt-primary-container)] text-[var(--lt-on-primary-container)] flex items-center justify-center shrink-0">
+              <KeyRound className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg font-display font-bold text-[var(--lt-on-bg)]">
+                YouTube Session (Cookies)
+              </h1>
+              <div className="flex items-center gap-1.5 text-xs text-[var(--lt-on-surface-var)]">
+                <Lock className="w-3 h-3 text-[var(--lt-tertiary)]" />
+                <span>Unlocks age-restricted videos &amp; downloads</span>
+              </div>
+            </div>
+          </div>
+          {sessionSummary.active && (
+            <button
+              type="button"
+              onClick={handleClearCookies}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--lt-error)]/12 text-[var(--lt-error)] text-xs font-semibold hover:bg-[var(--lt-error)]/20 shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Clear
+            </button>
+          )}
+        </div>
+
+        <p className="text-xs sm:text-sm text-[var(--lt-on-surface-var)] leading-relaxed">
+          Standard Google sign-in (OAuth) cannot unlock YouTube&apos;s age-restricted video streams or clear bot checks during downloads. To play age-restricted videos like <span className="font-mono-num text-[var(--lt-on-bg)]">c8qCMHskusA</span> or download when YouTube asks to confirm you&apos;re not a bot, load a Netscape <span className="font-mono-num text-[var(--lt-on-bg)]">cookies.txt</span> export from your browser.
+        </p>
+
+        {sessionSummary.active && (
+          <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-xs text-emerald-300">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>
+              Active session loaded ({sessionSummary.cookieCount} cookies, {sessionSummary.format === 'netscape' ? 'Netscape format' : 'Cookie header'}). Raw values are hidden for your privacy.
+            </span>
+          </div>
+        )}
+
+        <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200/90 leading-relaxed">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+          <span>
+            Recommended: use a secondary YouTube account. Cookies are stored only in this browser, sent exclusively to this app&apos;s <span className="font-mono-num">/api/*</span> endpoints in a private request header, and never logged or saved on disk after downloads finish.
+          </span>
+        </div>
+
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".txt,text/plain"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)] transition-colors"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Upload cookies.txt file</span>
+            </button>
+            <span className="text-[11px] text-[var(--lt-on-surface-var)]">
+              or paste below
+            </span>
+          </div>
+
+          <textarea
+            value={cookieInput}
+            onChange={(e) => setCookieInput(e.target.value)}
+            rows={4}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder={'# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\t...\n\n(or paste a Cookie header like SID=...; SAPISID=...) '}
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--lt-bg)] border border-[var(--lt-outline)] text-xs font-mono-num text-[var(--lt-on-bg)] focus:outline-none focus:ring-2 focus:ring-[var(--lt-tertiary)] resize-y"
+          />
+
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={!cookieInput.trim()}
+              onClick={() => handleSaveCookies(cookieInput)}
+              className="px-5 py-2 rounded-full bg-[var(--lt-on-bg)] text-[var(--lt-bg)] text-xs font-bold disabled:opacity-40 hover:opacity-90"
+            >
+              Save YouTube Session
+            </button>
+          </div>
+
+          {cookieStatus && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl text-xs leading-relaxed ${
+                cookieStatus.kind === 'success'
+                  ? 'bg-emerald-500/12 border border-emerald-500/30 text-emerald-300'
+                  : 'bg-[var(--lt-error)]/12 border border-[var(--lt-error)]/30 text-[var(--lt-error)]'
+              }`}
+            >
+              {cookieStatus.text}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Local Display Profile Card */}
       <div className="rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] p-6 space-y-5">
         <div className="flex items-center gap-3">
           <div className="w-11 h-11 rounded-full bg-[var(--lt-tertiary-container)] text-[var(--lt-on-tertiary-container)] flex items-center justify-center shrink-0">
             <ShieldCheck className="w-6 h-6" />
           </div>
           <div>
-            <h1 className="text-xl font-display font-bold text-[var(--lt-on-bg)]">
+            <h2 className="text-lg font-display font-bold text-[var(--lt-on-bg)]">
               Local LiveTube Profile
-            </h1>
+            </h2>
             <div className="flex items-center gap-1.5 text-xs text-[var(--lt-on-surface-var)]">
               <Lock className="w-3 h-3 text-[var(--lt-tertiary)]" />
               <span>Stored privately in this browser</span>
@@ -40,7 +225,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ profile, onSaveProfile, onBa
         </div>
 
         <p className="text-xs sm:text-sm text-[var(--lt-on-surface-var)] leading-relaxed">
-          LiveTube works with zero Google login. On web browsers, embedded Google cookie sign-in is blocked by browser security policies, so you can optionally set a local display name for your device profile below. Your subscriptions, playlists, and watch history stay private on this device.
+          Optionally set a local display name for your device profile. Your subscriptions, playlists, and watch history stay private on this device.
         </p>
 
         <div className="space-y-3">

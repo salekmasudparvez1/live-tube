@@ -103,6 +103,8 @@ interface PlayerOverlayProps {
   onShare: (video: VideoItem) => void;
   downloads?: DownloadEntity[];
   onOpenDownloads?: () => void;
+  onOpenAuth?: () => void;
+  onRetryStream?: () => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -264,6 +266,8 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   onShare,
   downloads = [],
   onOpenDownloads,
+  onOpenAuth,
+  onRetryStream,
   onNotify
 }) => {
   const [engineMode, setEngineMode] = useState<PlayerEngineMode>('YOUTUBE_EMBED_FALLBACK');
@@ -275,8 +279,9 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const [audioDirectTried, setAudioDirectTried] = useState(false);
   const [audioEngineFailed, setAudioEngineFailed] = useState(false);
   const [nativeErrorHint, setNativeErrorHint] = useState<string | null>(null);
+  const [embedErrorCode, setEmbedErrorCode] = useState<number | null>(null);
 
-  const [isPlaying, setIsPlaying] = useState(true);
+  const [isPlaying, setIsPlaying] = useState(false);
   const [hasStartedPlayback, setHasStartedPlayback] = useState(false);
   const [hasEnded, setHasEnded] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -407,7 +412,8 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     setCurrentSec(0);
     currentSecRef.current = 0;
     setDurationSec(video.durationSeconds || 0);
-    setIsPlaying(true);
+    setEmbedErrorCode(null);
+    setIsPlaying(false);
     lastSavedSecRef.current = 0;
     watchScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }, [video?.id]);
@@ -723,14 +729,19 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         const data = JSON.parse(event.data);
         // Handle YouTube IFrame API errors (Error 2, 5, 100, 101, 150, 152, 153) automatically
         if (data?.event === 'onError') {
-          const code = Number(data.info);
-          if (engineMode === 'YOUTUBE_EMBED_FALLBACK' && useNoCookie) {
-            setNativeErrorHint(`Embed fallback (code ${code || 'blocked'}): switching to standard YouTube player…`);
+          const code = Number(data.info) || 150;
+          setIsPlaying(false);
+          setIsBuffering(false);
+          if (engineMode === 'YOUTUBE_EMBED_FALLBACK' && useNoCookie && !streamDetails?.requiresSignIn) {
+            setNativeErrorHint(`Embed fallback (code ${code}): switching to standard YouTube player…`);
             setUseNoCookie(false);
             setEngineMode('YOUTUBE_WEB_FALLBACK');
           } else {
+            setEmbedErrorCode(code);
             setNativeErrorHint(
-              `This video restricts embedded playback (code ${code || 'restricted'}). Tap "Watch on YouTube" or switch engine.`
+              streamDetails?.playabilityReason === 'AGE_RESTRICTED'
+                ? 'This video is age-restricted by YouTube. Add a YouTube session in Profile or watch on YouTube.'
+                : `This video restricts embedded playback (code ${code}). Watch on YouTube or switch engine.`
             );
           }
           return;
@@ -1103,12 +1114,11 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     const chromeParams = interactiveEmbed
       ? 'controls=1&rel=0&playsinline=1&enablejsapi=1'
       : 'controls=0&modestbranding=1&rel=0&iv_load_policy=3&disablekb=1&fs=0&playsinline=1&enablejsapi=1';
-    if (engineMode === 'YOUTUBE_WEB_FALLBACK') {
-      return `${embedHost}/embed/${video.id}?autoplay=1&${chromeParams}${startParam}`;
-    }
-    return `${embedHost}/embed/${video.id}?autoplay=1&${chromeParams}&origin=${encodeURIComponent(
-      window.location.origin
-    )}${startParam}`;
+    const safeOrigin =
+      typeof window !== 'undefined' && /^https?:\/\//.test(window.location.origin)
+        ? `&origin=${encodeURIComponent(window.location.origin)}`
+        : '';
+    return `${embedHost}/embed/${video.id}?autoplay=1&${chromeParams}${safeOrigin}${startParam}`;
   }, [video?.id, engineMode, embedHost, interactiveEmbed]);
 
   if (!video) return null;
@@ -1393,6 +1403,27 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       embedHost={embedHost}
       nativeVideoSrc={nativeVideoSrc}
       stats={cinemaStats}
+      embedErrorCode={embedErrorCode}
+      requiresSignIn={Boolean(streamDetails?.videoId === video.id && streamDetails.requiresSignIn)}
+      playabilityReason={streamDetails?.videoId === video.id ? streamDetails.playabilityReason : null}
+      playabilityMessage={streamDetails?.videoId === video.id ? streamDetails.playabilityMessage : null}
+      onOpenAuth={
+        onOpenAuth
+          ? () => {
+              handleMinimizeAction(true);
+              onOpenAuth();
+            }
+          : undefined
+      }
+      onRetryStream={
+        onRetryStream
+          ? () => {
+              setEmbedErrorCode(null);
+              setNativeErrorHint(null);
+              onRetryStream();
+            }
+          : undefined
+      }
       nativeVideoRef={nativeVideoRef}
       iframeRef={iframeRef}
       viewportContainerRef={viewportContainerRef}
@@ -2347,6 +2378,14 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           onClose={() => setShowDownloadModal(false)}
           onDownloadOffline={onDownloadOffline}
           onOpenDownloads={onOpenDownloads}
+          onOpenAuth={
+            onOpenAuth
+              ? () => {
+                  handleMinimizeAction(true);
+                  onOpenAuth();
+                }
+              : undefined
+          }
           onNotify={onNotify}
         />
       )}
