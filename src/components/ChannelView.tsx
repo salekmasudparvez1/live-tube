@@ -213,13 +213,15 @@ export const ChannelView: React.FC<ChannelViewProps> = ({
 
   const uniqueVideos = useMemo(() => {
     if (!channel) return [];
+    const shortIds = new Set(shorts.map((s) => s.id));
     const seen = new Set<string>();
     return channel.videos.filter((v) => {
+      if (v.isShort || shortIds.has(v.id)) return false;
       if (seen.has(v.id)) return false;
       seen.add(v.id);
       return true;
     });
-  }, [channel]);
+  }, [channel, shorts]);
 
   const sortedFilteredVideos = useMemo(() => {
     const q = channelQuery.trim().toLowerCase();
