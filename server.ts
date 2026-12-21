@@ -197,7 +197,24 @@ function writeRequestCookiesTempFile(headerValue: unknown): RequestCookieContext
     });
 
   if (looksNetscape) {
-    const safeLines = ['# Netscape HTTP Cookie File'];
+    const ytMap = new Map<string, string>();
+    const googleAuth = new Map<string, string>();
+    const authNames = new Set([
+      'SID',
+      '__Secure-1PSID',
+      '__Secure-3PSID',
+      'HSID',
+      'SSID',
+      'APISID',
+      'SAPISID',
+      '__Secure-1PAPISID',
+      '__Secure-3PAPISID',
+      '__Secure-1PSIDTS',
+      '__Secure-3PSIDTS',
+      'SIDCC',
+      '__Secure-1PSIDCC',
+      '__Secure-3PSIDCC'
+    ]);
     for (const rawLine of decoded.split(/\r?\n/)) {
       const isHttpOnly = rawLine.startsWith('#HttpOnly_');
       const line = isHttpOnly ? rawLine.slice('#HttpOnly_'.length) : rawLine;
@@ -205,13 +222,28 @@ function writeRequestCookiesTempFile(headerValue: unknown): RequestCookieContext
       if (!t || t.startsWith('#')) continue;
       const cols = line.split('\t');
       if (cols.length < 7) continue;
-      const domain = cols[0].toLowerCase();
-      if (domain && !domain.includes('youtube.com') && !domain.includes('google.com')) continue;
-      const joined = cols.slice(0, 7).map((c) => c.replace(/[\r\n]/g, '')).join('\t');
-      safeLines.push(isHttpOnly ? `#HttpOnly_${joined}` : joined);
+      const domain = cols[0].toLowerCase().trim();
+      const name = cols[5].replace(/[\r\n;=]/g, '').trim();
+      const val = cols[6].replace(/[\r\n;]/g, '').trim();
+      if (!name || !val || !/^[a-zA-Z0-9._-]+$/.test(name)) continue;
+      const joined = ['.youtube.com', 'TRUE', cols[2].replace(/[\r\n]/g, '') || '/', cols[3].trim() === 'FALSE' ? 'FALSE' : 'TRUE', cols[4].replace(/[^0-9]/g, '') || '0', name, val].join('\t');
+      const formatted = isHttpOnly ? `#HttpOnly_${joined}` : joined;
+      if (
+        domain === '.youtube.com' ||
+        domain === 'youtube.com' ||
+        domain === 'www.youtube.com' ||
+        domain === 'm.youtube.com'
+      ) {
+        ytMap.set(name, formatted);
+      } else if ((domain === '.google.com' || domain === 'google.com') && authNames.has(name)) {
+        googleAuth.set(name, formatted);
+      }
     }
-    if (safeLines.length <= 1) return { cookieHeader, cleanup: noop };
-    netscapeContent = safeLines.join('\n') + '\n';
+    for (const [k, v] of googleAuth.entries()) {
+      if (!ytMap.has(k)) ytMap.set(k, v);
+    }
+    if (ytMap.size === 0) return { cookieHeader, cleanup: noop };
+    netscapeContent = ['# Netscape HTTP Cookie File', ...Array.from(ytMap.values())].join('\n') + '\n';
   } else {
     const lines = ['# Netscape HTTP Cookie File'];
     for (const pair of cookieHeader.split(';')) {

@@ -2,16 +2,21 @@ import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
+  Download,
   KeyRound,
   Lock,
   ShieldCheck,
+  Terminal,
   Trash2,
   Upload
 } from 'lucide-react';
 import { YouTubeAccountProfile } from '../types/models';
 import {
   clearStoredYtCookies,
+  getCleanedCookiesForDownload,
   getYtSessionSummary,
   saveStoredYtCookies,
   YtSessionSummary
@@ -24,6 +29,21 @@ interface AuthViewProps {
   onBack: () => void;
 }
 
+const BROWSER_COMMANDS: Array<{ label: string; cmd: string }> = [
+  {
+    label: 'Chrome',
+    cmd: 'yt-dlp --cookies-from-browser chrome --cookies youtube-cookies.txt "https://www.youtube.com"'
+  },
+  {
+    label: 'Edge',
+    cmd: 'yt-dlp --cookies-from-browser edge --cookies youtube-cookies.txt "https://www.youtube.com"'
+  },
+  {
+    label: 'Firefox',
+    cmd: 'yt-dlp --cookies-from-browser firefox --cookies youtube-cookies.txt "https://www.youtube.com"'
+  }
+];
+
 export const AuthView: React.FC<AuthViewProps> = ({
   profile,
   onSaveProfile,
@@ -35,6 +55,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [cookieInput, setCookieInput] = useState('');
   const [sessionSummary, setSessionSummary] = useState<YtSessionSummary>(() => getYtSessionSummary());
   const [cookieStatus, setCookieStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [copiedBrowser, setCopiedBrowser] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleSaveCookies = (raw: string) => {
@@ -43,11 +64,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
       const next = saveStoredYtCookies(raw);
       setSessionSummary(next);
       setCookieInput('');
+      const kb = next.compactBytes ? `${(next.compactBytes / 1024).toFixed(1)} KB` : '';
+      const strippedNote =
+        next.removedCount && next.removedCount > 0
+          ? ` Automatically removed ${next.removedCount} unrelated/duplicate entries.`
+          : '';
       setCookieStatus({
         kind: 'success',
         text: next.hasAuthCookie
-          ? `Saved ${next.cookieCount} YouTube session cookies. Age-restricted videos and downloads will now use this session.`
-          : `Saved ${next.cookieCount} cookies, though no signed-in YouTube auth cookie (SAPISID / SID) was detected.`
+          ? `Saved ${next.cookieCount} YouTube-only cookies${kb ? ` (${kb})` : ''}.${strippedNote}`
+          : `Saved ${next.cookieCount} YouTube cookies${kb ? ` (${kb})` : ''}, though no signed-in auth cookie (SAPISID / SID) was detected.${strippedNote}`
       });
       onSessionChanged?.(next);
     } catch (e: any) {
@@ -73,6 +99,30 @@ export const AuthView: React.FC<AuthViewProps> = ({
       text: 'YouTube session cookies removed from this device.'
     });
     onSessionChanged?.(empty);
+  };
+
+  const handleDownloadCleanedFile = () => {
+    const cleaned = getCleanedCookiesForDownload();
+    if (!cleaned) return;
+    const blob = new Blob([cleaned], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'youtube-cookies.txt';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleCopyCommand = async (label: string, cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedBrowser(label);
+      window.setTimeout(() => setCopiedBrowser(null), 1800);
+    } catch {
+      // ignore clipboard restrictions
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -114,7 +164,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </h1>
               <div className="flex items-center gap-1.5 text-xs text-[var(--lt-on-surface-var)]">
                 <Lock className="w-3 h-3 text-[var(--lt-tertiary)]" />
-                <span>Unlocks age-restricted videos &amp; downloads</span>
+                <span>Auto-filtered to youtube.com only</span>
               </div>
             </div>
           </div>
@@ -131,22 +181,33 @@ export const AuthView: React.FC<AuthViewProps> = ({
         </div>
 
         <p className="text-xs sm:text-sm text-[var(--lt-on-surface-var)] leading-relaxed">
-          Standard Google sign-in (OAuth) cannot unlock YouTube&apos;s age-restricted video streams or clear bot checks during downloads. To play age-restricted videos like <span className="font-mono-num text-[var(--lt-on-bg)]">c8qCMHskusA</span> or download when YouTube asks to confirm you&apos;re not a bot, load a Netscape <span className="font-mono-num text-[var(--lt-on-bg)]">cookies.txt</span> export from your browser.
+          Upload any Netscape <span className="font-mono-num text-[var(--lt-on-bg)]">cookies.txt</span> export (up to 2 MB) or paste a Cookie header. LiveTube automatically strips out all other sites (Gmail, Facebook, trackers, duplicates) inside your browser and keeps only compact <span className="font-mono-num text-[var(--lt-on-bg)]">youtube.com</span> session cookies.
         </p>
 
         {sessionSummary.active && (
-          <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-xs text-emerald-300">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>
-              Active session loaded ({sessionSummary.cookieCount} cookies, {sessionSummary.format === 'netscape' ? 'Netscape format' : 'Cookie header'}). Raw values are hidden for your privacy.
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-xs text-emerald-300">
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>
+                Active: {sessionSummary.cookieCount} YouTube cookies
+                {sessionSummary.compactBytes ? ` (${(sessionSummary.compactBytes / 1024).toFixed(1)} KB)` : ''}. Raw values hidden.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleDownloadCleanedFile}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-semibold shrink-0"
+            >
+              <Download className="w-3 h-3" />
+              <span>Clean .txt</span>
+            </button>
           </div>
         )}
 
         <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200/90 leading-relaxed">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
           <span>
-            Recommended: use a secondary YouTube account. Cookies are stored only in this browser, sent exclusively to this app&apos;s <span className="font-mono-num">/api/*</span> endpoints in a private request header, and never logged or saved on disk after downloads finish.
+            Web browsers forbid websites from reading YouTube cookies automatically for security. Use a secondary YouTube account, never share your cookie file, and export only <span className="font-mono-num">youtube.com</span> when possible.
           </span>
         </div>
 
@@ -165,7 +226,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)] transition-colors"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Upload cookies.txt file</span>
+              <span>Upload &amp; auto-clean cookies.txt</span>
             </button>
             <span className="text-[11px] text-[var(--lt-on-surface-var)]">
               or paste below
@@ -178,7 +239,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             rows={4}
             spellCheck={false}
             autoComplete="off"
-            placeholder={'# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\t...\n\n(or paste a Cookie header like SID=...; SAPISID=...) '}
+            placeholder={'# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\t...\n\n(Full browser exports are auto-cleaned to youtube.com only)'}
             className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--lt-bg)] border border-[var(--lt-outline)] text-xs font-mono-num text-[var(--lt-on-bg)] focus:outline-none focus:ring-2 focus:ring-[var(--lt-tertiary)] resize-y"
           />
 
@@ -189,7 +250,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               onClick={() => handleSaveCookies(cookieInput)}
               className="px-5 py-2 rounded-full bg-[var(--lt-on-bg)] text-[var(--lt-bg)] text-xs font-bold disabled:opacity-40 hover:opacity-90"
             >
-              Save YouTube Session
+              Clean &amp; Save Session
             </button>
           </div>
 
@@ -204,6 +265,37 @@ export const AuthView: React.FC<AuthViewProps> = ({
               {cookieStatus.text}
             </div>
           )}
+        </div>
+
+        {/* One-click copy commands for auto-extracting cookies from a local browser via yt-dlp */}
+        <div className="pt-3 border-t border-[var(--lt-outline-var)] space-y-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--lt-on-bg)]">
+            <Terminal className="w-3.5 h-3.5 text-[var(--lt-tertiary)]" />
+            <span>Auto-export from your computer browser (yt-dlp)</span>
+          </div>
+          <p className="text-[11px] text-[var(--lt-on-surface-var)] leading-relaxed">
+            Copy one command below and run it on your own PC to generate a clean <span className="font-mono-num text-[var(--lt-on-bg)]">youtube-cookies.txt</span>, then upload it above.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {BROWSER_COMMANDS.map((item) => {
+              const isCopied = copiedBrowser === item.label;
+              return (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => handleCopyCommand(item.label, item.cmd)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-[11px] font-semibold text-[var(--lt-on-bg)] transition-colors"
+                >
+                  {isCopied ? (
+                    <Check className="w-3 h-3 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                  <span>{isCopied ? `Copied ${item.label} command` : `Copy ${item.label}`}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 

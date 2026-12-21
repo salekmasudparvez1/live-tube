@@ -777,7 +777,24 @@ export function parseIncomingYtCookiesHeader(headerValue: unknown): string | und
   }
   if (!decoded || Buffer.byteLength(decoded, 'utf8') > MAX_USER_COOKIE_BYTES) return undefined;
 
-  const pairs: string[] = [];
+  const ytPairs = new Map<string, string>();
+  const googleFallback = new Map<string, string>();
+  const authFallbackNames = new Set([
+    'SID',
+    '__Secure-1PSID',
+    '__Secure-3PSID',
+    'HSID',
+    'SSID',
+    'APISID',
+    'SAPISID',
+    '__Secure-1PAPISID',
+    '__Secure-3PAPISID',
+    '__Secure-1PSIDTS',
+    '__Secure-3PSIDTS',
+    'SIDCC',
+    '__Secure-1PSIDCC',
+    '__Secure-3PSIDCC'
+  ]);
   const looksNetscape =
     decoded.includes('# Netscape HTTP Cookie File') ||
     decoded.split(/\r?\n/).some((rawLine) => {
@@ -795,12 +812,19 @@ export function parseIncomingYtCookiesHeader(headerValue: unknown): string | und
       if (!t || t.startsWith('#')) continue;
       const cols = line.split('\t');
       if (cols.length < 7) continue;
-      const domain = cols[0].toLowerCase();
-      if (domain && !domain.includes('youtube.com') && !domain.includes('google.com')) continue;
+      const domain = cols[0].toLowerCase().trim();
       const name = cols[5].replace(/[\r\n;=]/g, '').trim();
       const val = cols[6].replace(/[\r\n;]/g, '').trim();
-      if (name && val && /^[a-zA-Z0-9._-]+$/.test(name)) {
-        pairs.push(`${name}=${val}`);
+      if (!name || !val || !/^[a-zA-Z0-9._-]+$/.test(name)) continue;
+      if (
+        domain === '.youtube.com' ||
+        domain === 'youtube.com' ||
+        domain === 'www.youtube.com' ||
+        domain === 'm.youtube.com'
+      ) {
+        ytPairs.set(name, val);
+      } else if ((domain === '.google.com' || domain === 'google.com') && authFallbackNames.has(name)) {
+        googleFallback.set(name, val);
       }
     }
   } else {
@@ -811,11 +835,17 @@ export function parseIncomingYtCookiesHeader(headerValue: unknown): string | und
       const name = part.slice(0, idx).replace(/[\r\n]/g, '').trim();
       const val = part.slice(idx + 1).replace(/[\r\n;]/g, '').trim();
       if (name && val && /^[a-zA-Z0-9._-]+$/.test(name)) {
-        pairs.push(`${name}=${val}`);
+        ytPairs.set(name, val);
       }
     }
   }
-  return pairs.length > 0 ? pairs.join('; ') : undefined;
+  for (const [k, v] of googleFallback.entries()) {
+    if (!ytPairs.has(k)) ytPairs.set(k, v);
+  }
+  if (ytPairs.size === 0) return undefined;
+  return Array.from(ytPairs.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
 }
 
 async function buildSapisidHashAuth(cookieHeader: string | undefined): Promise<string | undefined> {
