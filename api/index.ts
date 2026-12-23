@@ -848,20 +848,47 @@ export function parseIncomingYtCookiesHeader(headerValue: unknown): string | und
     .join('; ');
 }
 
+function getCookieValue(cookieHeader: string, targetName: string): string | undefined {
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim();
+    if (name === targetName) return part.slice(eq + 1).trim();
+  }
+  return undefined;
+}
+
+async function sha1Hex(input: string): Promise<string> {
+  const data = new TextEncoder().encode(input);
+  const digest = await globalThis.crypto.subtle.digest('SHA-1', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 async function buildSapisidHashAuth(cookieHeader: string | undefined): Promise<string | undefined> {
   if (!cookieHeader || !globalThis.crypto?.subtle) return undefined;
-  const match = cookieHeader.match(/(?:^|;\s*)(?:__Secure-3PAPISID|SAPISID|__Secure-1PAPISID)=([^;]+)/);
-  const sapisid = match?.[1]?.trim();
-  if (!sapisid) return undefined;
+  const sapisid = getCookieValue(cookieHeader, 'SAPISID');
+  const sapisid1p = getCookieValue(cookieHeader, '__Secure-1PAPISID');
+  const sapisid3p = getCookieValue(cookieHeader, '__Secure-3PAPISID');
+  if (!sapisid && !sapisid1p && !sapisid3p) return undefined;
   try {
     const ts = Math.floor(Date.now() / 1000);
     const origin = 'https://www.youtube.com';
-    const data = new TextEncoder().encode(`${ts} ${sapisid} ${origin}`);
-    const digest = await globalThis.crypto.subtle.digest('SHA-1', data);
-    const hex = Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-    return `SAPISIDHASH ${ts}_${hex}`;
+    const tokens: string[] = [];
+    // YouTube requires each cookie to use its exact matching hash scheme
+    if (sapisid) {
+      tokens.push(`SAPISIDHASH ${ts}_${await sha1Hex(`${ts} ${sapisid} ${origin}`)}`);
+    } else if (sapisid3p) {
+      tokens.push(`SAPISIDHASH ${ts}_${await sha1Hex(`${ts} ${sapisid3p} ${origin}`)}`);
+    }
+    if (sapisid1p) {
+      tokens.push(`SAPISID1PHASH ${ts}_${await sha1Hex(`${ts} ${sapisid1p} ${origin}`)}`);
+    }
+    if (sapisid3p) {
+      tokens.push(`SAPISID3PHASH ${ts}_${await sha1Hex(`${ts} ${sapisid3p} ${origin}`)}`);
+    }
+    return tokens.length > 0 ? tokens.join(' ') : undefined;
   } catch {
     return undefined;
   }
@@ -981,15 +1008,15 @@ export async function fetchInnerTubePlayer(videoId: string, userCookieHeader?: s
       extra: { deviceMake: 'Apple', deviceModel: 'iPhone16,2', osName: 'iPhone', osVersion: '18.3.2.22D82' }
     },
     {
-      name: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
-      version: TV_EMBED_VERSION,
-      id: '85',
-      ua: 'Mozilla/5.0 (Cobalt/23.lts.2.309559-gold) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      name: 'MWEB',
+      version: '2.20250115.01.00',
+      id: '2',
+      ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1',
       extra: {}
     }
   ];
-  // When user supplied authenticated YouTube session cookies, also try WEB client
-  // with SAPISIDHASH so age-restricted videos can unlock reliably.
+  // When user supplied authenticated YouTube session cookies, prioritize WEB & TVHTML5 & MWEB
+  // with exact SAPISIDHASH/1PHASH/3PHASH + X-Goog-AuthUser so age-restricted videos unlock cleanly.
   const clients = userCookieHeader
     ? [
         {
@@ -997,6 +1024,13 @@ export async function fetchInnerTubePlayer(videoId: string, userCookieHeader?: s
           version: WEB_CLIENT_VERSION,
           id: '1',
           ua: DESKTOP_USER_AGENT,
+          extra: {}
+        },
+        {
+          name: 'TVHTML5',
+          version: '7.20250115.01.00',
+          id: '7',
+          ua: 'Mozilla/5.0 (Cobalt/23.lts.2.309559-gold) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
           extra: {}
         },
         ...baseClients
@@ -1016,16 +1050,13 @@ export async function fetchInnerTubePlayer(videoId: string, userCookieHeader?: s
           gl: 'US',
           ...(anonSession?.visitorData ? { visitorData: anonSession.visitorData } : {}),
           ...c.extra
-        },
-        ...(c.name === 'TVHTML5_SIMPLY_EMBEDDED_PLAYER'
-          ? { thirdParty: { embedUrl: 'https://www.youtube.com' } }
-          : {})
+        }
       },
       videoId,
       contentCheckOk: true,
       racyCheckOk: true
     };
-    const isWebLike = c.name === 'TVHTML5_SIMPLY_EMBEDDED_PLAYER' || c.name === 'WEB';
+    const isWebLike = c.name === 'WEB' || c.name === 'MWEB' || c.name === 'TVHTML5';
     const headers: Record<string, string> = {
       'User-Agent': c.ua,
       'X-YouTube-Client-Name': c.id,
@@ -1038,10 +1069,11 @@ export async function fetchInnerTubePlayer(videoId: string, userCookieHeader?: s
     }
     if (isWebLike) {
       headers.Origin = 'https://www.youtube.com';
-      headers.Referer = 'https://www.youtube.com/';
+      headers.Referer = c.name === 'MWEB' ? 'https://m.youtube.com/' : 'https://www.youtube.com/';
       if (sapisidAuth) {
         headers.Authorization = sapisidAuth;
         headers['X-Origin'] = 'https://www.youtube.com';
+        headers['X-Goog-AuthUser'] = '0';
       }
     }
     const res = await fetchWithTimeout(
@@ -3282,6 +3314,14 @@ export function createApiApp() {
     } catch {
       return res.status(500).json({ active: false, error: 'Unable to initialize session.' });
     }
+  });
+
+  app.get('/api/auth/browsers', (_req, res) => {
+    return res.json({
+      localAvailable: false,
+      browsers: [],
+      mode: 'serverless'
+    });
   });
 
   app.post('/api/auth/browser-sync', (_req, res) => {

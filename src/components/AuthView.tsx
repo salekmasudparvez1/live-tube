@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -46,8 +46,25 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [sessionSummary, setSessionSummary] = useState<YtSessionSummary>(() => getYtSessionSummary());
   const [cookieStatus, setCookieStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [syncingBrowser, setSyncingBrowser] = useState<string | null>(null);
+  const [detectedBrowsers, setDetectedBrowsers] = useState<string[] | null>(null);
   const [showManual, setShowManual] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/browsers', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setDetectedBrowsers(Array.isArray(data.browsers) ? data.browsers : []);
+      })
+      .catch(() => {
+        if (active) setDetectedBrowsers([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSaveCookies = (raw: string, sourceLabel?: string) => {
     setCookieStatus(null);
@@ -208,13 +225,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {BROWSER_OPTIONS.map((b) => {
               const busy = syncingBrowser === b.id;
+              const isDetected = detectedBrowsers ? detectedBrowsers.includes(b.id) : false;
               return (
                 <button
                   key={b.id}
                   type="button"
                   disabled={syncingBrowser !== null}
                   onClick={() => handleBrowserSync(b.id, b.label)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] disabled:opacity-50 text-xs font-semibold text-[var(--lt-on-bg)] transition-colors cursor-pointer"
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl disabled:opacity-50 text-xs font-semibold transition-colors cursor-pointer ${
+                    isDetected
+                      ? 'bg-[var(--lt-surface-high)] ring-1 ring-emerald-500/50 text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-highest)]'
+                      : 'bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-[var(--lt-on-bg)]'
+                  }`}
                 >
                   {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
                   <span>{busy ? 'Connecting...' : b.label}</span>
@@ -222,9 +244,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
               );
             })}
           </div>
-          <p className="text-[11px] text-[var(--lt-on-surface-var)] leading-relaxed">
-            Works automatically when running LiveTube locally on your PC/Mac. On cloud/Vercel hosting, browsers strictly block any website from reading YouTube&apos;s <span className="font-mono-num">HttpOnly</span> cookies.
-          </p>
+          {detectedBrowsers && detectedBrowsers.length === 0 ? (
+            <p className="text-[11px] text-amber-300/90 leading-relaxed">
+              No desktop browser profiles found on this server (expected on cloud / Vercel hosting). Run LiveTube locally on your PC/Mac for one-click browser sign-in without any .txt file.
+            </p>
+          ) : (
+            <p className="text-[11px] text-[var(--lt-on-surface-var)] leading-relaxed">
+              Works automatically when running LiveTube locally on your PC/Mac. On cloud/Vercel hosting, browsers strictly block any website from reading YouTube&apos;s <span className="font-mono-num">HttpOnly</span> cookies.
+            </p>
+          )}
         </div>
 
         {cookieStatus && (

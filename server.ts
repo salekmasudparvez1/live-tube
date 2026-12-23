@@ -709,6 +709,62 @@ async function createServer() {
 
   const ALLOWED_BROWSERS = new Set(['chrome', 'edge', 'firefox', 'brave', 'chromium', 'safari']);
 
+  function detectInstalledBrowsers(): string[] {
+    const home = os.homedir();
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const appData = process.env.APPDATA || '';
+    const candidates: Record<string, string[]> = {
+      chrome: [
+        path.join(home, '.config', 'google-chrome'),
+        path.join(home, 'Library', 'Application Support', 'Google', 'Chrome'),
+        localAppData ? path.join(localAppData, 'Google', 'Chrome', 'User Data') : ''
+      ],
+      edge: [
+        path.join(home, '.config', 'microsoft-edge'),
+        path.join(home, 'Library', 'Application Support', 'Microsoft Edge'),
+        localAppData ? path.join(localAppData, 'Microsoft', 'Edge', 'User Data') : ''
+      ],
+      firefox: [
+        path.join(home, '.mozilla', 'firefox'),
+        path.join(home, 'Library', 'Application Support', 'Firefox', 'Profiles'),
+        appData ? path.join(appData, 'Mozilla', 'Firefox', 'Profiles') : ''
+      ],
+      brave: [
+        path.join(home, '.config', 'BraveSoftware', 'Brave-Browser'),
+        path.join(home, 'Library', 'Application Support', 'BraveSoftware', 'Brave-Browser'),
+        localAppData ? path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'User Data') : ''
+      ],
+      chromium: [
+        path.join(home, '.config', 'chromium'),
+        path.join(home, 'Library', 'Application Support', 'Chromium')
+      ],
+      safari: [
+        path.join(home, 'Library', 'Cookies', 'Cookies.binarycookies'),
+        path.join(home, 'Library', 'Containers', 'com.apple.Safari', 'Data', 'Library', 'Cookies')
+      ]
+    };
+    return Object.entries(candidates)
+      .filter(([, dirs]) => dirs.some((d) => d && fs.existsSync(d)))
+      .map(([name]) => name);
+  }
+
+  app.get('/api/auth/browsers', async (req, res) => {
+    const remoteIp = String(req.socket.remoteAddress || '');
+    const isLoopback =
+      remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+    if (!isLoopback) {
+      return res.json({ localAvailable: false, browsers: [], mode: 'remote' });
+    }
+    const info = await detectYtDlp();
+    const browsers = info.available ? detectInstalledBrowsers() : [];
+    return res.json({
+      localAvailable: info.available && browsers.length > 0,
+      ytDlpAvailable: info.available,
+      browsers,
+      mode: 'local'
+    });
+  });
+
   // Loopback-only one-click YouTube browser login sync (no .txt file export required when self-hosting locally)
   app.post('/api/auth/browser-sync', async (req, res) => {
     const remoteIp = String(req.socket.remoteAddress || '');
@@ -734,6 +790,14 @@ async function createServer() {
       });
     }
 
+    const installed = detectInstalledBrowsers();
+    if (!installed.includes(browser)) {
+      return res.status(404).json({
+        error: `${browser} is not installed on this server (${installed.length > 0 ? `found: ${installed.join(', ')}` : 'no desktop browser profiles found — run LiveTube on your PC for direct browser sign-in'}).`,
+        code: 'NO_BROWSER_PROFILE'
+      });
+    }
+
     const tmpCookiesPath = path.join(
       os.tmpdir(),
       `lt-browser-sync-${crypto.randomBytes(10).toString('hex')}.txt`
@@ -742,23 +806,23 @@ async function createServer() {
       const baseArgs = info.usePython ? ['-m', 'yt_dlp'] : [];
       const args = [
         ...baseArgs,
+        '--quiet',
         '--no-warnings',
-        '--no-playlist',
+        '--simulate',
+        '--flat-playlist',
         '--cookies-from-browser',
         browser,
         '--cookies',
         tmpCookiesPath,
-        '--dump-single-json',
-        '--skip-download',
-        'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+        'https://www.youtube.com/feed/subscriptions'
       ];
-      await new Promise<void>((resolve, reject) => {
+      await new Promise<void>((resolve) => {
         execFile(
           info.binaryPath!,
           args,
-          { timeout: 25000, maxBuffer: 8 * 1024 * 1024 },
-          (err, _stdout, stderr) => {
-            if (err) return reject(new Error(String(stderr || err.message || 'Browser cookie read failed')));
+          { timeout: 20000, maxBuffer: 4 * 1024 * 1024 },
+          () => {
+            // yt-dlp writes the cookie jar even if the target URL reports login-required/exit 1
             resolve();
           }
         );
