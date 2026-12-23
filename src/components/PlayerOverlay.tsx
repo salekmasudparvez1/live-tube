@@ -318,6 +318,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const embedAutoMuteTimerRef = useRef<number | null>(null);
   const autoSkippedRestrictedCountRef = useRef(0);
   const autoSkippedIdsRef = useRef<Set<string>>(new Set());
+  const isPlayingRef = useRef(false);
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
   const [aspectFit, setAspectFit] = useState<'contain' | 'cover'>('contain');
   const [interactiveEmbed, setInteractiveEmbed] = useState(false);
   const [showStats, setShowStats] = useState(false);
@@ -767,7 +771,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           );
           if (embedAutoMuteTimerRef.current) window.clearTimeout(embedAutoMuteTimerRef.current);
           embedAutoMuteTimerRef.current = window.setTimeout(() => {
-            if (!isPlaying && !streamDetails?.requiresSignIn) {
+            const genuinelyBlocked =
+              Boolean(streamDetails?.requiresSignIn) &&
+              streamDetails?.playabilityReason !== 'BOT_CHECK';
+            if (!isPlayingRef.current && !genuinelyBlocked) {
               iframeRef.current?.contentWindow?.postMessage(
                 JSON.stringify({ event: 'command', func: 'mute', args: [] }),
                 '*'
@@ -779,7 +786,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               setIsMuted(true);
               setAutoMutedByPolicy(true);
             }
-          }, 1100);
+          }, 1200);
           return;
         }
         // Handle YouTube IFrame API errors (Error 2, 5, 100, 101, 150, 152, 153) automatically
@@ -787,7 +794,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           const code = Number(data.info) || 150;
           setIsPlaying(false);
           setIsBuffering(false);
-          if (engineMode === 'YOUTUBE_EMBED_FALLBACK' && useNoCookie && !streamDetails?.requiresSignIn) {
+          const genuinelyBlocked =
+            Boolean(streamDetails?.requiresSignIn) &&
+            streamDetails?.playabilityReason !== 'BOT_CHECK';
+          if (engineMode === 'YOUTUBE_EMBED_FALLBACK' && useNoCookie && !genuinelyBlocked) {
             setNativeErrorHint(null);
             setUseNoCookie(false);
             setEngineMode('YOUTUBE_WEB_FALLBACK');
@@ -860,7 +870,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         embedAutoMuteTimerRef.current = null;
       }
     };
-  }, [engineMode, video, reportProgress, autoPlayNext, streamDetails, onPlayVideo, isAudioOnly, isLooping, useNoCookie, durationSec, isPlaying]);
+  }, [engineMode, video, reportProgress, autoPlayNext, streamDetails, onPlayVideo, isAudioOnly, isLooping, useNoCookie, durationSec]);
 
   // Apply playback speed & volume to native media (including dual-track audio)
   useEffect(() => {
@@ -1100,6 +1110,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       !streamDetails ||
       streamDetails.videoId !== video.id ||
       !streamDetails.requiresSignIn ||
+      streamDetails.playabilityReason === 'BOT_CHECK' ||
       streamDetails.videoStreams.length > 0
     ) {
       return;

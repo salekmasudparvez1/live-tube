@@ -2498,7 +2498,11 @@ export function createApiApp(options?: CreateApiAppOptions) {
       audioStreams: mergedAudioStreams,
       relatedVideos: Array.from(relatedMap.values()),
       sourceInstance: bestStreamSource?.sourceInstance || 'YouTube Live Embed',
-      requiresSignIn: !bestStreamSource && mergedAudioStreams.length === 0 && Boolean(playerStreams?.requiresSignIn),
+      requiresSignIn:
+        !bestStreamSource &&
+        mergedAudioStreams.length === 0 &&
+        Boolean(playerStreams?.requiresSignIn) &&
+        playerStreams?.playabilityReason !== 'BOT_CHECK',
       playabilityReason: !bestStreamSource && mergedAudioStreams.length === 0 ? playerStreams?.playabilityReason || null : null,
       playabilityMessage: !bestStreamSource && mergedAudioStreams.length === 0 ? playerStreams?.playabilityMessage || null : null
     });

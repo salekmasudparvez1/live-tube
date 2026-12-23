@@ -299,7 +299,10 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
     !interactiveEmbed &&
     !offlineMediaUrl &&
     !hasStartedPlayback &&
-    (embedErrorCode !== null || Boolean(requiresSignIn));
+    (embedErrorCode !== null ||
+      (Boolean(requiresSignIn) && playabilityReason !== 'BOT_CHECK') ||
+      playabilityReason === 'AGE_RESTRICTED' ||
+      playabilityReason === 'UNAVAILABLE');
   const showCustomShield =
     !isCompactPopup &&
     !isRestrictedBlocked &&
@@ -857,6 +860,16 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
               allowFullScreen
               referrerPolicy="strict-origin-when-cross-origin"
+              onLoad={() => {
+                try {
+                  iframeRef.current?.contentWindow?.postMessage(
+                    JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }),
+                    '*'
+                  );
+                } catch {
+                  // ignore cross-origin postMessage errors
+                }
+              }}
               className={`w-full h-full border-0 transition-transform duration-300 ${
                 !interactiveEmbed ? 'pointer-events-none' : ''
               } ${
