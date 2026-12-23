@@ -113,7 +113,6 @@ interface PlayerOverlayProps {
   onShare: (video: VideoItem) => void;
   downloads?: DownloadEntity[];
   onOpenDownloads?: () => void;
-  onOpenAuth?: () => void;
   onRetryStream?: () => void;
   onNotify?: (msg: string) => void;
 }
@@ -284,7 +283,6 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   onShare,
   downloads = [],
   onOpenDownloads,
-  onOpenAuth,
   onRetryStream,
   onNotify
 }) => {
@@ -1658,14 +1656,6 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       requiresSignIn={Boolean(streamDetails?.videoId === video.id && streamDetails.requiresSignIn)}
       playabilityReason={streamDetails?.videoId === video.id ? streamDetails.playabilityReason : null}
       playabilityMessage={streamDetails?.videoId === video.id ? streamDetails.playabilityMessage : null}
-      onOpenAuth={
-        onOpenAuth
-          ? () => {
-              handleMinimizeAction(true);
-              onOpenAuth();
-            }
-          : undefined
-      }
       onRetryStream={
         onRetryStream
           ? () => {
@@ -2810,14 +2800,6 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           onClose={() => setShowDownloadModal(false)}
           onDownloadOffline={onDownloadOffline}
           onOpenDownloads={onOpenDownloads}
-          onOpenAuth={
-            onOpenAuth
-              ? () => {
-                  handleMinimizeAction(true);
-                  onOpenAuth();
-                }
-              : undefined
-          }
           onNotify={onNotify}
         />
       )}

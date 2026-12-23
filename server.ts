@@ -707,199 +707,6 @@ async function createServer() {
     next();
   });
 
-  const ALLOWED_BROWSERS = new Set(['chrome', 'edge', 'firefox', 'brave', 'chromium', 'safari']);
-
-  function detectInstalledBrowsers(): string[] {
-    const home = os.homedir();
-    const localAppData = process.env.LOCALAPPDATA || '';
-    const appData = process.env.APPDATA || '';
-    const candidates: Record<string, string[]> = {
-      chrome: [
-        path.join(home, '.config', 'google-chrome'),
-        path.join(home, 'Library', 'Application Support', 'Google', 'Chrome'),
-        localAppData ? path.join(localAppData, 'Google', 'Chrome', 'User Data') : ''
-      ],
-      edge: [
-        path.join(home, '.config', 'microsoft-edge'),
-        path.join(home, 'Library', 'Application Support', 'Microsoft Edge'),
-        localAppData ? path.join(localAppData, 'Microsoft', 'Edge', 'User Data') : ''
-      ],
-      firefox: [
-        path.join(home, '.mozilla', 'firefox'),
-        path.join(home, 'Library', 'Application Support', 'Firefox', 'Profiles'),
-        appData ? path.join(appData, 'Mozilla', 'Firefox', 'Profiles') : ''
-      ],
-      brave: [
-        path.join(home, '.config', 'BraveSoftware', 'Brave-Browser'),
-        path.join(home, 'Library', 'Application Support', 'BraveSoftware', 'Brave-Browser'),
-        localAppData ? path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'User Data') : ''
-      ],
-      chromium: [
-        path.join(home, '.config', 'chromium'),
-        path.join(home, 'Library', 'Application Support', 'Chromium')
-      ],
-      safari: [
-        path.join(home, 'Library', 'Cookies', 'Cookies.binarycookies'),
-        path.join(home, 'Library', 'Containers', 'com.apple.Safari', 'Data', 'Library', 'Cookies')
-      ]
-    };
-    return Object.entries(candidates)
-      .filter(([, dirs]) => dirs.some((d) => d && fs.existsSync(d)))
-      .map(([name]) => name);
-  }
-
-  app.get('/api/auth/browsers', async (req, res) => {
-    const remoteIp = String(req.socket.remoteAddress || '');
-    const isLoopback =
-      remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
-    if (!isLoopback) {
-      return res.json({ localAvailable: false, browsers: [], mode: 'remote' });
-    }
-    const info = await detectYtDlp();
-    const browsers = info.available ? detectInstalledBrowsers() : [];
-    return res.json({
-      localAvailable: info.available && browsers.length > 0,
-      ytDlpAvailable: info.available,
-      browsers,
-      mode: 'local'
-    });
-  });
-
-  // Loopback-only one-click YouTube browser login sync (no .txt file export required when self-hosting locally)
-  app.post('/api/auth/browser-sync', async (req, res) => {
-    const remoteIp = String(req.socket.remoteAddress || '');
-    const isLoopback =
-      remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
-    if (!isLoopback) {
-      return res.status(403).json({
-        error: 'One-click browser sign-in is only available when running LiveTube locally on your own computer.',
-        code: 'LOCAL_ONLY'
-      });
-    }
-
-    const browser = String(req.query.browser || '').trim().toLowerCase();
-    if (!ALLOWED_BROWSERS.has(browser)) {
-      return res.status(400).json({ error: 'Unsupported browser selected.' });
-    }
-
-    const info = await detectYtDlp();
-    if (!info.available || !info.binaryPath) {
-      return res.status(501).json({
-        error: 'yt-dlp is not available on this server yet.',
-        code: 'NO_YTDLP'
-      });
-    }
-
-    const installed = detectInstalledBrowsers();
-    if (!installed.includes(browser)) {
-      return res.status(404).json({
-        error: `${browser} is not installed on this server (${installed.length > 0 ? `found: ${installed.join(', ')}` : 'no desktop browser profiles found — run LiveTube on your PC for direct browser sign-in'}).`,
-        code: 'NO_BROWSER_PROFILE'
-      });
-    }
-
-    const tmpCookiesPath = path.join(
-      os.tmpdir(),
-      `lt-browser-sync-${crypto.randomBytes(10).toString('hex')}.txt`
-    );
-    try {
-      const baseArgs = info.usePython ? ['-m', 'yt_dlp'] : [];
-      const args = [
-        ...baseArgs,
-        '--quiet',
-        '--no-warnings',
-        '--simulate',
-        '--flat-playlist',
-        '--cookies-from-browser',
-        browser,
-        '--cookies',
-        tmpCookiesPath,
-        'https://www.youtube.com/feed/subscriptions'
-      ];
-      await new Promise<void>((resolve) => {
-        execFile(
-          info.binaryPath!,
-          args,
-          { timeout: 20000, maxBuffer: 4 * 1024 * 1024 },
-          () => {
-            // yt-dlp writes the cookie jar even if the target URL reports login-required/exit 1
-            resolve();
-          }
-        );
-      });
-
-      if (!fs.existsSync(tmpCookiesPath)) {
-        return res.status(404).json({
-          error: `No YouTube cookies found in ${browser}. Sign in to youtube.com in ${browser} first, then try again.`
-        });
-      }
-
-      const raw = fs.readFileSync(tmpCookiesPath, 'utf8');
-      const filteredLines: string[] = ['# Netscape HTTP Cookie File'];
-      const seen = new Set<string>();
-      let hasAuthCookie = false;
-      const YT_AUTH_NAMES = new Set([
-        'SAPISID',
-        '__Secure-3PAPISID',
-        '__Secure-1PAPISID',
-        'SID',
-        '__Secure-1PSID',
-        '__Secure-3PSID',
-        'LOGIN_INFO'
-      ]);
-      for (const line of raw.split(/\r?\n/)) {
-        if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
-        const clean = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
-        const parts = clean.split('\t');
-        if (parts.length < 7) continue;
-        const domain = parts[0].toLowerCase().trim();
-        const name = parts[5].trim();
-        const value = parts[6].trim();
-        const isYt = domain === 'youtube.com' || domain.endsWith('.youtube.com');
-        const isGoogleAuthFallback =
-          (domain === 'google.com' || domain === '.google.com') && YT_AUTH_NAMES.has(name);
-        if (!isYt && !isGoogleAuthFallback) continue;
-        const key = `${domain}:${name}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        if (YT_AUTH_NAMES.has(name) && value.length > 0) hasAuthCookie = true;
-        filteredLines.push(line);
-      }
-
-      const cookieCount = filteredLines.length - 1;
-      if (cookieCount === 0) {
-        return res.status(404).json({
-          error: `No YouTube session found in ${browser}. Sign in to youtube.com in ${browser} first.`
-        });
-      }
-
-      res.setHeader('Cache-Control', 'private, no-store');
-      return res.json({
-        ok: true,
-        browser,
-        cookieCount,
-        hasAuthCookie,
-        cookiesText: filteredLines.join('\n')
-      });
-    } catch (e: any) {
-      const msg = String(e?.message || '');
-      if (/could not find .* cookies|database|not found|failed to decrypt/i.test(msg)) {
-        return res.status(400).json({
-          error: `Could not read ${browser} cookies. Close ${browser} (if locked) and confirm you are signed in to youtube.com.`
-        });
-      }
-      return res.status(500).json({
-        error: msg.slice(0, 220) || `Unable to sync session from ${browser}.`
-      });
-    } finally {
-      try {
-        if (fs.existsSync(tmpCookiesPath)) fs.unlinkSync(tmpCookiesPath);
-      } catch {
-        // ignore cleanup error
-      }
-    }
-  });
-
   // Self-contained download engine status (reports ready if yt-dlp OR built-in ffmpeg muxer is available)
   app.get('/api/ytdlp/status', async (_req, res) => {
     const info = await detectYtDlp();
@@ -953,7 +760,7 @@ async function createServer() {
     if (!outcome.ok && !res.headersSent && !controller.signal.aborted) {
       if (outcome.reason === 'bot_check') {
         return res.status(403).json({
-          error: 'YouTube requested sign-in verification for this video or server IP. Add your YouTube session cookies in Sign In / Profile, or configure YTDLP_COOKIES_BASE64 / YTDLP_PROXY on your server.',
+          error: 'YouTube blocked anonymous download for this video or server IP.',
           code: 'YT_BOT_CHECK'
         });
       }
@@ -1003,7 +810,7 @@ async function createServer() {
         if (!outcome.ok && !res.headersSent && !controller.signal.aborted) {
           if (outcome.reason === 'bot_check') {
             return res.status(403).json({
-              error: 'YouTube requested sign-in verification for this video or server IP. Add your YouTube session cookies in Sign In / Profile, or configure YTDLP_COOKIES_BASE64 / YTDLP_PROXY on your server.',
+              error: 'YouTube blocked anonymous download for this video or server IP.',
               code: 'YT_BOT_CHECK'
             });
           }
@@ -1064,7 +871,7 @@ async function createServer() {
         const mapped = classifyYtDlpError(lastStderr);
         const message =
           mapped.code === 'YT_BOT_CHECK' || fallbackOutcome.reason === 'bot_check'
-            ? 'YouTube is blocking anonymous downloads from this server IP (bot check or age-restricted). Add your YouTube session cookies in Sign In / Profile, or set YTDLP_COOKIES_BASE64 / YTDLP_PROXY on your server.'
+            ? 'YouTube is blocking anonymous downloads from this server IP (age-restricted or bot check).'
             : mapped.message;
         if (!res.headersSent) {
           return res.status(mapped.status).json({ error: message, code: mapped.code });
@@ -1125,7 +932,152 @@ async function createServer() {
     }
   });
 
-  app.use(createApiApp());
+  // Short-lived cache for local yt-dlp stream resolution (isolated per cookieHash so auth streams never leak)
+  const ytdlpStreamCache = new Map<string, { expiresAt: number; data: any }>();
+
+  const resolveStreamWithYtDlp = async (videoId: string, userCookieHeader?: string) => {
+    const info = await detectYtDlp();
+    if (!info.available || !info.binaryPath) return null;
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
+
+    const cookieHash = userCookieHeader
+      ? crypto.createHash('sha256').update(userCookieHeader).digest('hex').slice(0, 16)
+      : 'anon';
+    const cacheKey = `${videoId}:${cookieHash}`;
+    const cached = ytdlpStreamCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.data;
+
+    let reqCookieFile: string | undefined;
+    try {
+      if (userCookieHeader) {
+        const lines = ['# Netscape HTTP Cookie File'];
+        for (const part of userCookieHeader.split(';')) {
+          const eq = part.indexOf('=');
+          if (eq <= 0) continue;
+          const name = part.slice(0, eq).trim();
+          const val = part.slice(eq + 1).trim();
+          if (name && val) {
+            lines.push(`.youtube.com\tTRUE\t/\tTRUE\t2147483647\t${name}\t${val}`);
+          }
+        }
+        if (lines.length > 1) {
+          reqCookieFile = path.join(os.tmpdir(), `livetube_stream_ck_${crypto.randomBytes(8).toString('hex')}.txt`);
+          fs.writeFileSync(reqCookieFile, lines.join('\n'), { mode: 0o600 });
+        }
+      }
+
+      const baseArgs = [
+        ...buildBaseYtDlpArgs(info, undefined, reqCookieFile),
+        '-j',
+        '--skip-download',
+        '--no-playlist',
+        `https://www.youtube.com/watch?v=${videoId}`
+      ];
+      const cmd = info.usePython ? 'python3' : info.binaryPath;
+      const args = info.usePython ? [info.binaryPath, ...baseArgs] : baseArgs;
+
+      const stdout = await new Promise<string | null>((resolve) => {
+        execFile(
+          cmd,
+          args,
+          { timeout: 14000, maxBuffer: 8 * 1024 * 1024 },
+          (err, out) => {
+            if (err || !out) return resolve(null);
+            resolve(out);
+          }
+        );
+      });
+      if (!stdout) return null;
+
+      const json = JSON.parse(stdout);
+      const formats: any[] = Array.isArray(json?.formats) ? json.formats : [];
+      const videoStreams: any[] = [];
+      const audioStreams: any[] = [];
+
+      for (const f of formats) {
+        if (!f?.url || typeof f.url !== 'string' || !f.url.startsWith('http')) continue;
+        if (f.protocol && /m3u8|dash/i.test(f.protocol)) continue;
+        const vcodec = String(f.vcodec || 'none');
+        const acodec = String(f.acodec || 'none');
+        const hasVideo = vcodec !== 'none';
+        const hasAudio = acodec !== 'none';
+        const mimeType = hasVideo
+          ? `video/${f.ext === 'webm' ? 'webm' : 'mp4'}`
+          : `audio/${f.ext === 'webm' ? 'webm' : 'mp4'}`;
+        if (hasVideo) {
+          videoStreams.push({
+            url: f.url,
+            qualityLabel: f.height ? `${f.height}p` : f.format_note || 'Video',
+            height: Number(f.height) || 360,
+            mimeType,
+            codec: vcodec,
+            fps: Number(f.fps) || 30,
+            bitrate: Math.round((Number(f.vbr) || Number(f.tbr) || 0) * 1000),
+            isVideoOnly: !hasAudio,
+            contentLength: Number(f.filesize || f.filesize_approx) || -1,
+            clientType: 'YTDLP_LOCAL'
+          });
+        } else if (hasAudio) {
+          audioStreams.push({
+            url: f.url,
+            qualityLabel: `${Math.round(Number(f.abr) || Number(f.tbr) || 128)} kbps`,
+            bitrate: Math.round((Number(f.abr) || Number(f.tbr) || 128) * 1000),
+            mimeType,
+            codec: acodec,
+            contentLength: Number(f.filesize || f.filesize_approx) || -1,
+            clientType: 'YTDLP_LOCAL'
+          });
+        }
+      }
+
+      if (videoStreams.length === 0 && audioStreams.length === 0) return null;
+      const result = {
+        videoStreams,
+        audioStreams,
+        title: typeof json.title === 'string' ? json.title : undefined,
+        description: typeof json.description === 'string' ? json.description : undefined,
+        channelName: typeof json.uploader === 'string' ? json.uploader : undefined,
+        channelId: typeof json.channel_id === 'string' ? json.channel_id : undefined,
+        viewsCount: typeof json.view_count === 'number' ? json.view_count : -1,
+        durationSeconds: typeof json.duration === 'number' ? json.duration : 0,
+        thumbnailUrl: typeof json.thumbnail === 'string' ? json.thumbnail : undefined,
+        sourceInstance: `Self-Hosted (yt-dlp ${info.version || ''})`.trim()
+      };
+      ytdlpStreamCache.set(cacheKey, { expiresAt: Date.now() + 2 * 60 * 1000, data: result });
+      if (ytdlpStreamCache.size > 60) {
+        const oldestKey = ytdlpStreamCache.keys().next().value;
+        if (oldestKey) ytdlpStreamCache.delete(oldestKey);
+      }
+      return result;
+    } catch {
+      return null;
+    } finally {
+      if (reqCookieFile) {
+        try {
+          fs.unlinkSync(reqCookieFile);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  app.use(
+    createApiApp({
+      resolveStreamFallback: resolveStreamWithYtDlp,
+      getInstanceOverrides: async () => {
+        const info = await detectYtDlp();
+        return {
+          mode: 'self-hosted',
+          ytDlpAvailable: info.available,
+          ytDlpVersion: info.version || undefined,
+          ffmpegAvailable: Boolean(info.ffmpegPath),
+          hasServerCookies: Boolean(getOptionalCookiesPath()),
+          hasProxy: Boolean(getOptionalProxy())
+        };
+      }
+    })
+  );
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {

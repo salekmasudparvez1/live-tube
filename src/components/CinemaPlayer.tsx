@@ -9,7 +9,6 @@ import {
   ExternalLink,
   FastForward,
   Headphones,
-  KeyRound,
   Loader2,
   Lock,
   LockOpen,
@@ -105,7 +104,6 @@ interface CinemaPlayerProps {
   requiresSignIn?: boolean;
   playabilityReason?: 'AGE_RESTRICTED' | 'BOT_CHECK' | 'LOGIN_REQUIRED' | 'UNAVAILABLE' | null;
   playabilityMessage?: string | null;
-  onOpenAuth?: () => void;
   onRetryStream?: () => void;
   nativeVideoRef: React.RefObject<HTMLVideoElement | null>;
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
@@ -224,7 +222,6 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
   requiresSignIn = false,
   playabilityReason = null,
   playabilityMessage = null,
-  onOpenAuth,
   onRetryStream,
   nativeVideoRef,
   iframeRef,
@@ -843,8 +840,12 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
               aspectFit === 'cover' ? 'object-cover' : 'object-contain'
             }`}
           />
-        ) : isRestrictedBlocked ? (
-          <div className="relative w-full h-full bg-black" />
+        ) : isRestrictedBlocked || (engineMode === 'HTML5_NATIVE' && isWaitingForStream) ? (
+          <div className="relative w-full h-full bg-black flex items-center justify-center">
+            {!isRestrictedBlocked && (
+              <Loader2 className="w-10 h-10 text-white/75 animate-spin" />
+            )}
+          </div>
         ) : (
           /* === TIER 2: CHROMELESS YOUTUBE IFRAME WRAPPED IN CUSTOM CINEMA SHELL === */
           <div className="relative w-full h-full overflow-hidden">
@@ -891,28 +892,18 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
               <div className="space-y-1.5">
                 <h3 className="text-base sm:text-lg font-display font-semibold tracking-tight">
                   {playabilityReason === 'AGE_RESTRICTED'
-                    ? 'Sign in to watch this video'
+                    ? 'Age-restricted video'
                     : playabilityReason === 'BOT_CHECK'
-                    ? 'Verification required'
-                    : 'Playback restricted'}
+                    ? 'Temporarily unavailable'
+                    : 'Playback unavailable'}
                 </h3>
                 <p className="text-xs sm:text-[13px] text-white/60 leading-relaxed">
                   {playabilityReason === 'AGE_RESTRICTED'
-                    ? 'YouTube requires an age-verified account cookie for this video.'
-                    : playabilityMessage || 'YouTube blocked anonymous playback for this video.'}
+                    ? 'YouTube restricts this video to verified accounts on youtube.com.'
+                    : playabilityMessage || 'This video cannot be played directly right now.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2.5">
-                {onOpenAuth && (
-                  <button
-                    type="button"
-                    onClick={onOpenAuth}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-[#0f0f0f] text-xs font-semibold hover:bg-white/90 transition-colors cursor-pointer"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    <span>Sign In</span>
-                  </button>
-                )}
                 {nextVideo && (
                   <button
                     type="button"

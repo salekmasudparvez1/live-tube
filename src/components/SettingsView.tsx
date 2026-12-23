@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  Check,
   CheckCircle2,
   Copy,
   DatabaseBackup,
@@ -9,15 +10,11 @@ import {
   Globe,
   HardDriveDownload,
   Loader2,
-  LogIn,
-  LogOut,
   Mail,
-  ShieldCheck,
+  Server,
   Smartphone,
   Sparkles,
-  Terminal,
-  Upload,
-  UserCircle2
+  Upload
 } from 'lucide-react';
 import {
   DEFAULT_PIPED_INSTANCES,
@@ -25,29 +22,35 @@ import {
   PREFERRED_RESOLUTIONS,
   SPONSOR_CATEGORIES,
   ThemeMode,
-  UserSettings,
-  YouTubeAccountProfile
+  UserSettings
 } from '../types/models';
 import {
   APK_RELEASE_INFO,
-  APP_VERSION,
   APP_VERSION_LABEL,
   apiRunDiagnostics
 } from '../services/storage';
 import { YtDlpStatus, checkLocalBridgeStatus } from '../services/offlineStorage';
 import { checkLocalApkAvailable, usePWAInstall } from '../hooks/usePWAInstall';
 import { downloadTextFile } from '../utils/format';
-import { ChannelAvatar } from './VideoCard';
+
+interface InstanceInfo {
+  name: string;
+  mode: 'self-hosted' | 'serverless';
+  ytDlpAvailable: boolean;
+  ytDlpVersion: string | null;
+  ffmpegAvailable: boolean;
+  hasServerCookies: boolean;
+  hasProxy: boolean;
+  visitorSessionReady: boolean;
+  pipedCompatUrl: string;
+}
 
 interface SettingsViewProps {
   settings: UserSettings;
-  authProfile: YouTubeAccountProfile;
   ytDlpStatus?: YtDlpStatus;
   onRefreshYtDlp?: (bridgeUrl?: string) => Promise<YtDlpStatus>;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onToggleSponsorCategory: (key: string) => void;
-  onOpenAuth: () => void;
-  onSignOut: () => void;
   onExportFullJson: () => string;
   onExportNewPipeJson: () => string;
   onImportRawText: (rawText: string) => string;
@@ -55,13 +58,10 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
-  authProfile,
   ytDlpStatus,
   onRefreshYtDlp,
   onUpdateSettings,
   onToggleSponsorCategory,
-  onOpenAuth,
-  onSignOut,
   onExportFullJson,
   onExportNewPipeJson,
   onImportRawText
@@ -69,12 +69,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const fileRef = useRef<HTMLInputElement>(null);
   const [testing, setTesting] = useState(false);
   const [diagMessage, setDiagMessage] = useState<string | null>(null);
+  const [diagOk, setDiagOk] = useState<boolean | null>(null);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [showCustomInstance, setShowCustomInstance] = useState(false);
-  const [customUrl, setCustomUrl] = useState(settings.apiInstanceUrl);
-  const [bridgeTesting, setBridgeTesting] = useState(false);
-  const [bridgeMsg, setBridgeMsg] = useState<string | null>(null);
+  const [customUrl, setCustomUrl] = useState(
+    settings.apiInstanceUrl === 'self' ? '' : settings.apiInstanceUrl
+  );
   const [apkAvailable, setApkAvailable] = useState(false);
+  const [instanceInfo, setInstanceInfo] = useState<InstanceInfo | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const { canPromptInstall, isInstalled, isIOS, promptInstall } = usePWAInstall();
 
   useEffect(() => {
@@ -82,6 +85,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     checkLocalApkAvailable(APK_RELEASE_INFO.downloadUrl).then((ok) => {
       if (active) setApkAvailable(ok);
     });
+    fetch('/api/instance/info')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data) setInstanceInfo(data);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -90,19 +99,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const runDiagnostics = async () => {
     setTesting(true);
     setDiagMessage(null);
+    setDiagOk(null);
     try {
-      const res = await apiRunDiagnostics(settings.apiInstanceUrl);
+      const [res] = await Promise.all([
+        apiRunDiagnostics(settings.apiInstanceUrl),
+        onRefreshYtDlp ? onRefreshYtDlp('') : checkLocalBridgeStatus('')
+      ]);
+      const ok = Boolean(res.youtube.ok && res.instance.ok);
+      setDiagOk(ok);
       const ytText = res.youtube.ok
-        ? `YouTube HTTPS OK (${res.youtube.latencyMs}ms)`
-        : `YouTube failed: ${res.youtube.error}`;
-      const instText = res.instance.ok
-        ? `API Instance OK (${res.instance.latencyMs}ms)`
-        : `Instance error: ${res.instance.error}`;
-      setDiagMessage(`${ytText} · ${instText} · ${res.runtime}`);
+        ? `YouTube reachable (${res.youtube.latencyMs}ms)`
+        : `YouTube error: ${res.youtube.error}`;
+      const instText =
+        settings.apiInstanceUrl === 'self'
+          ? 'Self-instance ready'
+          : res.instance.ok
+          ? `Backup reachable (${res.instance.latencyMs}ms)`
+          : `Backup unavailable: ${res.instance.error}`;
+      setDiagMessage(`${ytText} · ${instText}`);
     } catch (e: any) {
-      setDiagMessage(`Diagnostics error: ${e?.message || 'Network unavailable'}`);
+      setDiagOk(false);
+      setDiagMessage(e?.message || 'Connection test failed.');
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleCopySelfUrl = async () => {
+    const url =
+      instanceInfo?.pipedCompatUrl ||
+      (typeof window !== 'undefined' ? `${window.location.origin}/api/piped` : '/api/piped');
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 1800);
+    } catch {
+      // ignore clipboard errors inside restricted iframes
     }
   };
 
@@ -120,169 +152,154 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     reader.readAsText(file);
   };
 
+  const selfModeLabel =
+    instanceInfo?.mode === 'self-hosted'
+      ? 'Self-hosted server'
+      : 'Cloud serverless';
+  const pipedCompatUrl =
+    instanceInfo?.pipedCompatUrl ||
+    (typeof window !== 'undefined' ? `${window.location.origin}/api/piped` : '/api/piped');
+  const activeInstanceLabel =
+    settings.apiInstanceUrl === 'self'
+      ? 'This Server (Built-in)'
+      : settings.apiInstanceUrl.replace('https://', '');
+
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-5 pb-28 space-y-5">
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl sm:text-2xl font-display font-bold text-[var(--lt-on-bg)]">
-          Settings & Diagnostics
-        </h1>
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 pb-28 space-y-5">
+      <div className="flex items-baseline justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-display font-bold text-[var(--lt-on-bg)]">
+            Settings
+          </h1>
+          <p className="text-xs text-[var(--lt-on-surface-var)] mt-0.5">
+            Self-hosted streaming, quality, and backups
+          </p>
+        </div>
         <span className="text-xs font-mono-num text-[var(--lt-on-surface-var)]">
           LiveTube {APP_VERSION_LABEL}
         </span>
       </div>
 
-      {/* Account Card */}
-      <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)]">
-        <div className="flex items-center gap-3.5">
-          {authProfile.isSignedIn && authProfile.avatarUrl ? (
-            <ChannelAvatar avatarUrl={authProfile.avatarUrl} channelName={authProfile.displayName} className="w-11 h-11" />
-          ) : (
-            <UserCircle2 className="w-11 h-11 text-[var(--lt-primary)] shrink-0" />
-          )}
-          <div className="flex-1 min-w-0">
-            <h2 className="text-base font-semibold text-[var(--lt-on-bg)]">
-              {authProfile.isSignedIn ? authProfile.displayName || 'Local Profile' : 'Local Profile'}
-            </h2>
-            <p className="text-xs text-[var(--lt-on-surface-var)]">
-              {authProfile.isSignedIn
-                ? authProfile.emailOrHandle || 'Active local profile on this browser'
-                : 'Zero-login privacy mode enabled. Subscriptions & history stay on this device.'}
-            </p>
-          </div>
-          {authProfile.isSignedIn ? (
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-[var(--lt-outline)] text-xs font-semibold text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] shrink-0"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--lt-primary)] text-white text-xs font-semibold hover:opacity-90 shrink-0"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>Profile / Info</span>
-            </button>
-          )}
-        </div>
-      </section>
-
-      {/* Built-in Self-Contained Download Engine */}
+      {/* Self-Hosted YouTube Instance */}
       <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-4">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <HardDriveDownload className="w-5 h-5 text-[var(--lt-primary)] shrink-0" />
-            <div>
-              <h2 className="text-lg font-display font-semibold text-[var(--lt-on-bg)] leading-tight">
-                Built-in Download Engine
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Server className="w-5 h-5 text-[var(--lt-primary)] shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-display font-semibold text-[var(--lt-on-bg)] leading-tight">
+                Your Self-Hosted YouTube Instance
               </h2>
               <p className="text-xs text-[var(--lt-on-surface-var)] mt-0.5">
-                All HD MP4 video and audio downloads run directly inside this website — no external scripts or apps needed.
+                {selfModeLabel} · Direct streaming, search, playlists, and Piped-compatible API
               </p>
             </div>
           </div>
-          <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap shrink-0">
-            {ytDlpStatus?.available
-              ? `Ready${ytDlpStatus.version ? ` · ${ytDlpStatus.version}` : ''}`
-              : 'Checking…'}
-          </span>
+          <span className="text-xs font-medium text-emerald-400 shrink-0">Active</span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
           <div className="p-3 rounded-xl bg-[var(--lt-surface-high)]">
-            <div className="text-[var(--lt-on-surface-var)]">Primary HD extractor</div>
-            <div className="font-semibold text-[var(--lt-on-bg)] mt-0.5">
-              {ytDlpStatus?.ytDlpAvailable ? `yt-dlp ${ytDlpStatus.version || ''}` : 'Built-in InnerTube'}
+            <div className="text-[var(--lt-on-surface-var)]">Video extractor</div>
+            <div className="font-semibold text-[var(--lt-on-bg)] mt-0.5 truncate">
+              {instanceInfo?.ytDlpAvailable || ytDlpStatus?.ytDlpAvailable
+                ? `InnerTube + yt-dlp ${instanceInfo?.ytDlpVersion || ytDlpStatus?.version || ''}`.trim()
+                : 'Built-in InnerTube'}
             </div>
           </div>
           <div className="p-3 rounded-xl bg-[var(--lt-surface-high)]">
-            <div className="text-[var(--lt-on-surface-var)]">HD video + audio merger</div>
+            <div className="text-[var(--lt-on-surface-var)]">HD downloads</div>
             <div className="font-semibold text-[var(--lt-on-bg)] mt-0.5">
-              {ytDlpStatus?.ffmpegAvailable ? 'FFmpeg ready (1080p MP4)' : 'Direct stream muxed'}
+              {instanceInfo?.ffmpegAvailable || ytDlpStatus?.ffmpegAvailable
+                ? 'Ready (1080p MP4)'
+                : 'Direct stream'}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        {/* Copyable Piped-compatible endpoint for external apps */}
+        <div className="flex items-center gap-2 p-2.5 pl-3.5 rounded-xl bg-[var(--lt-bg)] border border-[var(--lt-outline-var)]">
+          <div className="flex-1 min-w-0">
+            <div className="text-[11px] text-[var(--lt-on-surface-var)]">
+              Self-hosted Piped API URL
+            </div>
+            <div className="text-xs font-mono-num text-[var(--lt-on-bg)] truncate">
+              {pipedCompatUrl}
+            </div>
+          </div>
           <button
             type="button"
-            disabled={bridgeTesting}
-            onClick={async () => {
-              setBridgeTesting(true);
-              setBridgeMsg(null);
-              const res = onRefreshYtDlp ? await onRefreshYtDlp('') : await checkLocalBridgeStatus('');
-              setBridgeMsg(
-                res.available
-                  ? `Built-in download engine is ready (${res.ytDlpAvailable ? 'yt-dlp' : 'InnerTube'}${res.ffmpegAvailable ? ' + FFmpeg HD muxer' : ''}).`
-                  : 'Download engine is temporarily unavailable.'
-              );
-              setBridgeTesting(false);
-            }}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-[var(--lt-on-bg)] text-xs font-semibold disabled:opacity-60 whitespace-nowrap"
+            onClick={handleCopySelfUrl}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-medium text-[var(--lt-on-bg)] shrink-0 cursor-pointer"
           >
-            {bridgeTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
-            <span>Check Engine Status</span>
+            {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copiedUrl ? 'Copied' : 'Copy'}</span>
           </button>
-          {bridgeMsg && (
-            <p className="text-xs text-[var(--lt-on-surface-var)] leading-relaxed">{bridgeMsg}</p>
+        </div>
+
+        {/* Source selection */}
+        <div className="space-y-2 pt-1">
+          <div className="text-xs text-[var(--lt-on-surface-var)]">
+            Active source: <span className="font-medium text-[var(--lt-on-bg)]">{activeInstanceLabel}</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {DEFAULT_PIPED_INSTANCES.map((url) => (
+              <button
+                key={url}
+                type="button"
+                onClick={() => onUpdateSettings({ apiInstanceUrl: url })}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  settings.apiInstanceUrl === url
+                    ? 'bg-[var(--lt-on-bg)] text-[var(--lt-bg)]'
+                    : 'bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-highest)]'
+                }`}
+              >
+                {url === 'self' ? 'This Server (Recommended)' : url.replace('https://', '')}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setCustomUrl(settings.apiInstanceUrl === 'self' ? '' : settings.apiInstanceUrl);
+                setShowCustomInstance(true);
+              }}
+              className="px-3.5 py-2 rounded-lg border border-[var(--lt-outline)] text-xs font-semibold text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] cursor-pointer"
+            >
+              Custom HTTPS URL
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <button
+            type="button"
+            onClick={runDiagnostics}
+            disabled={testing}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-[var(--lt-on-bg)] text-xs font-semibold disabled:opacity-60 cursor-pointer"
+          >
+            {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+            <span>Test Connection</span>
+          </button>
+          {diagMessage && (
+            <span
+              className={`text-xs ${
+                diagOk === false ? 'text-[var(--lt-error)]' : 'text-emerald-400'
+              }`}
+            >
+              {diagMessage}
+            </span>
           )}
         </div>
       </section>
 
-      {/* Network & Streaming Engine Diagnostics */}
-      <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-4">
-        <div className="flex items-center gap-2.5">
-          <ShieldCheck className="w-5 h-5 text-[var(--lt-tertiary)]" />
-          <h2 className="text-lg font-display font-semibold text-[var(--lt-on-bg)]">
-            Network & Range Proxy Engine
-          </h2>
-        </div>
-
-        <div className="flex items-center gap-3 p-3.5 rounded-xl bg-[var(--lt-tertiary-container)] text-[var(--lt-on-tertiary-container)]">
-          <CheckCircle2 className="w-5 h-5 shrink-0" />
-          <div className="text-xs sm:text-sm">
-            <div className="font-semibold">LiveTube Stream Proxy Active ({APP_VERSION})</div>
-            <div className="opacity-85">
-              HTTP Range (206) seeking · InnerTube + Piped fallback · TLS 1.2 / 1.3
-            </div>
-          </div>
-        </div>
-
-        <ToggleRow
-          title="Prefer IPv4 (Compatibility Flag)"
-          subtitle="Saved with your backup JSON for syncing preferences with the Android app."
-          checked={settings.preferIpv4}
-          onChange={(v) => onUpdateSettings({ preferIpv4: v })}
-        />
-
-        <button
-          type="button"
-          onClick={runDiagnostics}
-          disabled={testing}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[var(--lt-primary)] text-white text-sm font-semibold hover:opacity-90 disabled:opacity-60"
-        >
-          {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Activity className="w-4 h-4" />}
-          <span>Test YouTube HTTPS & API Instance</span>
-        </button>
-
-        {diagMessage && (
-          <p className="text-xs font-mono-num text-[var(--lt-tertiary)]">{diagMessage}</p>
-        )}
-      </section>
-
       {/* Playback Quality & Format */}
       <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-4">
-        <h2 className="text-lg font-display font-semibold text-[var(--lt-on-bg)]">
+        <h2 className="text-base sm:text-lg font-display font-semibold text-[var(--lt-on-bg)]">
           Playback & Quality
         </h2>
 
         <div>
           <div className="text-sm font-semibold text-[var(--lt-on-bg)] mb-2">
-            Preferred Video Codec / Format
+            Video Format
           </div>
           <div className="flex flex-wrap gap-2">
             {PREFERRED_FORMATS.map((fmt) => (
@@ -290,7 +307,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 key={fmt.id}
                 type="button"
                 onClick={() => onUpdateSettings({ preferredFormat: fmt.id })}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   settings.preferredFormat === fmt.id
                     ? 'bg-[var(--lt-on-bg)] text-[var(--lt-bg)]'
                     : 'bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-highest)]'
@@ -307,7 +324,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div>
           <div className="text-sm font-semibold text-[var(--lt-on-bg)] mb-2">
-            Default Resolution Cap
+            Default Resolution
           </div>
           <div className="flex flex-wrap gap-2">
             {PREFERRED_RESOLUTIONS.map((res) => (
@@ -315,7 +332,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 key={res.id}
                 type="button"
                 onClick={() => onUpdateSettings({ defaultResolution: res.id })}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold font-mono-num transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold font-mono-num transition-colors cursor-pointer ${
                   settings.defaultResolution === res.id
                     ? 'bg-[var(--lt-on-bg)] text-[var(--lt-bg)]'
                     : 'bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-highest)]'
@@ -329,25 +346,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="pt-3 border-t border-[var(--lt-outline-var)] space-y-4">
           <ToggleRow
-            title="Background Audio Playback"
-            subtitle="Keep audio playing in the mini-player while browsing feeds or search."
+            title="Background Audio"
+            subtitle="Keep playing in the mini-player while browsing."
             checked={settings.backgroundPlayEnabled}
             onChange={(v) => onUpdateSettings({ backgroundPlayEnabled: v })}
           />
           <ToggleRow
-            title="Auto-Play Next Video"
-            subtitle="Automatically play the top Up Next video when playback finishes."
+            title="Auto-Play Next"
+            subtitle="Automatically play the next video in queue when playback ends."
             checked={settings.autoPlayNext}
             onChange={(v) => onUpdateSettings({ autoPlayNext: v })}
           />
         </div>
       </section>
 
-      {/* SponsorBlock */}
+      {/* SponsorBlock & Appearance */}
       <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-4">
         <ToggleRow
           title="SponsorBlock Auto-Skip"
-          subtitle="Automatically skip sponsored segments and render markers on the seek bar."
+          subtitle="Skip sponsored segments automatically during playback."
           checked={settings.sponsorBlockEnabled}
           onChange={(v) => onUpdateSettings({ sponsorBlockEnabled: v })}
         />
@@ -360,7 +377,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   key={cat.apiKey}
                   type="button"
                   onClick={() => onToggleSponsorCategory(cat.apiKey)}
-                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                     active
                       ? 'bg-[var(--lt-on-bg)] text-[var(--lt-bg)]'
                       : 'bg-[var(--lt-surface-high)] text-[var(--lt-on-surface-var)] hover:bg-[var(--lt-surface-highest)]'
@@ -376,44 +393,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             })}
           </div>
         )}
-      </section>
-
-      {/* API Instance & Theme */}
-      <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-4">
-        <div>
-          <h2 className="text-lg font-display font-semibold text-[var(--lt-on-bg)]">
-            Streaming API & Fallback Instance
-          </h2>
-          <p className="text-xs text-[var(--lt-on-surface-var)] mt-1">
-            Primary: YouTube InnerTube (direct) · Backup: {settings.apiInstanceUrl}
-          </p>
-          <div className="flex flex-wrap gap-2 mt-3">
-            {DEFAULT_PIPED_INSTANCES.map((url) => (
-              <button
-                key={url}
-                type="button"
-                onClick={() => onUpdateSettings({ apiInstanceUrl: url })}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                  settings.apiInstanceUrl === url
-                    ? 'bg-[var(--lt-on-bg)] text-[var(--lt-bg)]'
-                    : 'bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-highest)]'
-                }`}
-              >
-                {url.replace('https://', '')}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setCustomUrl(settings.apiInstanceUrl);
-              setShowCustomInstance(true);
-            }}
-            className="mt-3 px-4 py-1.5 rounded-full border border-[var(--lt-outline)] text-xs font-semibold text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)]"
-          >
-            Set Custom HTTPS Instance
-          </button>
-        </div>
 
         <div className="pt-4 border-t border-[var(--lt-outline-var)]">
           <div className="text-sm font-semibold text-[var(--lt-on-bg)] mb-2">Appearance</div>
@@ -423,7 +402,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 key={mode}
                 type="button"
                 onClick={() => onUpdateSettings({ themeMode: mode })}
-                className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   settings.themeMode === mode
                     ? 'bg-[var(--lt-on-bg)] text-[var(--lt-bg)]'
                     : 'bg-[var(--lt-surface-high)] text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-highest)]'
@@ -440,45 +419,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-3">
         <div className="flex items-center gap-2.5">
           <DatabaseBackup className="w-5 h-5 text-[var(--lt-primary)]" />
-          <h2 className="text-lg font-display font-semibold text-[var(--lt-on-bg)]">
-            Backup & Export (Local JSON)
+          <h2 className="text-base sm:text-lg font-display font-semibold text-[var(--lt-on-bg)]">
+            Backup & Restore
           </h2>
         </div>
         <p className="text-xs text-[var(--lt-on-surface-var)] leading-relaxed">
-          Export your entire local database or NewPipe/BravePipe-compatible subscriptions JSON. Import JSON backups or YouTube Takeout CSV anytime.
+          Export your subscriptions, playlists, and history as JSON, or import backups and YouTube Takeout CSV files.
         </p>
 
-        <div className="space-y-2 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
           <button
             type="button"
             onClick={() => {
               downloadTextFile('livetube_backup.json', onExportFullJson());
-              setBackupMessage('Full LiveTube backup exported successfully.');
+              setBackupMessage('Backup exported.');
             }}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[var(--lt-primary)] text-white text-sm font-semibold hover:opacity-90"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--lt-primary)] text-white text-xs font-semibold hover:opacity-90 cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            <span>Export Full Backup (.json)</span>
+            <span>Full Backup</span>
           </button>
 
           <button
             type="button"
             onClick={() => {
               downloadTextFile('livetube_subscriptions_newpipe.json', onExportNewPipeJson());
-              setBackupMessage('NewPipe/BravePipe-compatible subscriptions exported.');
+              setBackupMessage('NewPipe subscriptions exported.');
             }}
-            className="w-full px-4 py-2.5 rounded-full border border-[var(--lt-outline)] text-sm font-semibold text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)]"
+            className="px-4 py-2.5 rounded-xl bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)] cursor-pointer"
           >
-            Export Subscriptions (NewPipe/BravePipe JSON)
+            NewPipe JSON
           </button>
 
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full border border-[var(--lt-outline)] text-sm font-semibold text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)]"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-semibold text-[var(--lt-on-bg)] cursor-pointer"
           >
             <Upload className="w-4 h-4" />
-            <span>Import Backup / Subscriptions (.json / .csv)</span>
+            <span>Import File</span>
           </button>
           <input
             ref={fileRef}
@@ -494,29 +473,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {backupMessage && (
-          <p className="text-xs font-medium text-[var(--lt-tertiary)] pt-1">{backupMessage}</p>
+          <p className="text-xs font-medium text-emerald-400 pt-1">{backupMessage}</p>
         )}
       </section>
 
-      {/* Install App & Local APK Card */}
+      {/* Install App */}
       <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Smartphone className="w-5 h-5 text-[var(--lt-primary)]" />
-            <h2 className="text-lg font-display font-semibold text-[var(--lt-on-bg)]">
-              Install LiveTube App
+            <h2 className="text-base sm:text-lg font-display font-semibold text-[var(--lt-on-bg)]">
+              Install App
             </h2>
           </div>
           <span className="text-xs font-mono-num text-[var(--lt-on-surface-var)]">
-            {APP_VERSION_LABEL} · Direct Host
+            {APP_VERSION_LABEL}
           </span>
         </div>
         <p className="text-xs text-[var(--lt-on-surface-var)] leading-relaxed">
-          Install LiveTube straight from this site onto Android, iOS, or Desktop as a standalone app — no external store or GitHub release download needed.
+          Install LiveTube onto your phone or desktop for a standalone app experience.
         </p>
         <div className="flex flex-col sm:flex-row gap-2 pt-1">
           {isInstalled ? (
-            <div className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-sm font-semibold">
+            <div className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-emerald-300 text-xs font-semibold">
               <CheckCircle2 className="w-4 h-4" />
               <span>Installed on this device</span>
             </div>
@@ -526,16 +505,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onClick={() => {
                 promptInstall();
               }}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[var(--lt-primary)] text-white text-sm font-semibold hover:opacity-90"
+              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--lt-primary)] text-white text-xs font-semibold hover:opacity-90 cursor-pointer"
             >
-              <Download className="w-4 h-4" />
-              <span>Install App Now</span>
+              <HardDriveDownload className="w-4 h-4" />
+              <span>Install LiveTube</span>
             </button>
           ) : (
-            <div className="flex-1 px-4 py-2.5 rounded-xl bg-[var(--lt-surface-high)] border border-[var(--lt-outline-var)] text-xs text-[var(--lt-on-surface-var)]">
+            <div className="flex-1 px-4 py-2.5 rounded-xl bg-[var(--lt-surface-high)] text-xs text-[var(--lt-on-surface-var)]">
               {isIOS
-                ? 'In Safari, tap Share → Add to Home Screen to install LiveTube.'
-                : 'In Chrome/Edge, open the browser menu (⋮) and select “Install app” or “Add to Home screen”.'}
+                ? 'In Safari, tap Share → Add to Home Screen.'
+                : 'In Chrome or Edge, open the browser menu (⋮) and choose “Install app”.'}
             </div>
           )}
 
@@ -543,86 +522,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <a
               href={APK_RELEASE_INFO.downloadUrl}
               download={APK_RELEASE_INFO.apkFileName}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full border border-[var(--lt-outline)] text-sm font-semibold text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)]"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[var(--lt-outline)] text-xs font-semibold text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)]"
             >
               <Download className="w-4 h-4" />
               <span>Download APK</span>
             </a>
           )}
         </div>
-        {!apkAvailable && (
-          <p className="text-[11px] text-[var(--lt-on-surface-var)]">
-            Direct APK slot ready at <code className="font-mono-num text-[var(--lt-on-bg)]">{APK_RELEASE_INFO.dropInPath}</code> — drop a signed APK there to enable file downloads automatically.
-          </p>
-        )}
-        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--lt-on-surface-var)] pt-1">
-          <span className="font-mono-num truncate">SHA-256: {APK_RELEASE_INFO.sha256.slice(0, 18)}…</span>
-          <div className="flex items-center gap-3 shrink-0">
-            <a
-              href={APK_RELEASE_INFO.metadataUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] font-medium hover:underline"
-            >
-              version.json
-            </a>
-            <a
-              href={APK_RELEASE_INFO.checksumUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[var(--lt-tertiary)] font-semibold hover:underline"
-            >
-              SHA256SUMS.txt
-            </a>
-          </div>
-        </div>
       </section>
 
-      {/* What's New in v1.1 */}
-      <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-3">
+      {/* What's New */}
+      <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-2.5">
         <div className="flex items-center gap-2.5">
-          <Sparkles className="w-5 h-5 text-[var(--lt-secondary)]" />
-          <h2 className="text-lg font-display font-semibold text-[var(--lt-on-bg)]">
-            Release Notes · {APP_VERSION_LABEL}
+          <Sparkles className="w-4 h-4 text-[var(--lt-secondary)]" />
+          <h2 className="text-base font-display font-semibold text-[var(--lt-on-bg)]">
+            What&apos;s New · {APP_VERSION_LABEL}
           </h2>
         </div>
-        <ul className="text-xs sm:text-sm text-[var(--lt-on-surface-var)] space-y-1.5 list-disc pl-5">
-          <li>Upgraded streaming engine with HTTP Range (206) proxy for smooth native seeking and reliable audio-only background play.</li>
-          <li>Smart automatic failover to YouTube No-Cookie Embed & Standard Embed with IFrame state sync for SponsorBlock auto-skip and Auto-Play Next.</li>
-          <li>YouTube Pro desktop sidebar (collapsible expanded/compact rail), theater mode, keyboard shortcuts, and chapter jump extraction.</li>
-          <li>Full local JSON backup compatibility with LiveTube Android, NewPipe/BravePipe JSON, and YouTube Takeout CSV.</li>
+        <ul className="text-xs text-[var(--lt-on-surface-var)] space-y-1.5 list-disc pl-5 leading-relaxed">
+          <li>Built-in self-hosted YouTube instance with Piped-compatible API at <span className="font-mono-num text-[var(--lt-on-bg)]">/api/piped</span>.</li>
+          <li>Instant autoplay player with automatic local yt-dlp fallback and no premature error screens.</li>
+          <li>Playlist queue navigation, theater mode, keyboard shortcuts, and SponsorBlock auto-skip.</li>
         </ul>
       </section>
 
       {/* About & Developer Signature Card */}
       <section className="p-5 rounded-2xl bg-[var(--lt-surface)] border border-[var(--lt-outline-var)] space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-lg font-display font-semibold text-[var(--lt-on-bg)]">
+          <h2 className="text-base font-display font-semibold text-[var(--lt-on-bg)]">
             About & Developer
           </h2>
           <span className="text-xs font-semibold text-[var(--lt-primary)]">Made by Parvez</span>
         </div>
 
         <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-full bg-[var(--lt-primary)] text-white flex items-center justify-center font-bold text-sm shrink-0">
+          <div className="w-11 h-11 rounded-full bg-[var(--lt-primary)] text-white flex items-center justify-center font-bold text-sm shrink-0">
             SMP
           </div>
           <div>
-            <div className="text-base font-bold text-[var(--lt-on-bg)]">Salek Masud Parvez</div>
+            <div className="text-sm font-bold text-[var(--lt-on-bg)]">Salek Masud Parvez</div>
             <div className="text-xs text-[var(--lt-on-surface-var)]">
               AI Engineer · Bangladesh (BD) · LiveTube {APP_VERSION_LABEL}
             </div>
           </div>
         </div>
 
-        <p className="text-xs italic text-[var(--lt-on-surface-var)]">
-          This app was made by Parvez.
-        </p>
-
-        <div className="space-y-2.5">
+        <div className="flex flex-col sm:flex-row gap-2">
           <a
             href="mailto:salekmasudparvez@gmail.com?subject=LiveTube%20Feedback"
-            className="flex items-center gap-3 px-4 py-2.5 rounded-xl bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-sm text-[var(--lt-on-bg)] transition-colors"
+            className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-xs font-medium text-[var(--lt-on-bg)] transition-colors"
           >
             <Mail className="w-4 h-4 text-[var(--lt-primary)] shrink-0" />
             <span>salekmasudparvez@gmail.com</span>
@@ -631,10 +579,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             href="https://salekmasudparvez.vercel.app"
             target="_blank"
             rel="noopener noreferrer"
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[var(--lt-primary)] text-white text-sm font-semibold hover:opacity-90"
+            className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--lt-primary)] text-white text-xs font-semibold hover:opacity-90"
           >
             <Globe className="w-4 h-4" />
-            <span>Portfolio: salekmasudparvez.vercel.app</span>
+            <span>salekmasudparvez.vercel.app</span>
             <ExternalLink className="w-3.5 h-3.5" />
           </a>
         </div>
@@ -642,22 +590,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {showCustomInstance && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-[var(--lt-surface-high)] border border-[var(--lt-outline-var)] p-6 shadow-2xl">
-            <h3 className="text-lg font-display font-bold text-[var(--lt-on-bg)] mb-3">
-              Custom Piped API URL
-            </h3>
+          <div className="w-full max-w-md rounded-2xl bg-[var(--lt-surface-high)] border border-[var(--lt-outline-var)] p-6 shadow-2xl space-y-4">
+            <div>
+              <h3 className="text-base font-display font-bold text-[var(--lt-on-bg)]">
+                Custom Backup Instance URL
+              </h3>
+              <p className="text-xs text-[var(--lt-on-surface-var)] mt-1">
+                Optional external Piped HTTPS endpoint used only if this server cannot fetch a video.
+              </p>
+            </div>
             <input
               type="url"
               value={customUrl}
               onChange={(e) => setCustomUrl(e.target.value)}
-              placeholder="https://pipedapi.kavin.rocks"
+              placeholder="https://api.piped.private.coffee"
               className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--lt-bg)] border border-[var(--lt-outline)] text-sm text-[var(--lt-on-bg)] focus:outline-none focus:ring-2 focus:ring-[var(--lt-tertiary)]"
             />
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowCustomInstance(false)}
-                className="px-4 py-2 rounded-full text-sm font-medium text-[var(--lt-on-surface-var)] hover:bg-white/10"
+                className="px-4 py-2 rounded-full text-xs font-medium text-[var(--lt-on-surface-var)] hover:bg-white/10 cursor-pointer"
               >
                 Cancel
               </button>
@@ -668,7 +621,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onUpdateSettings({ apiInstanceUrl: customUrl.trim().replace(/\/+$/, '') });
                   setShowCustomInstance(false);
                 }}
-                className="px-5 py-2 rounded-full bg-[var(--lt-primary)] text-white text-sm font-semibold disabled:opacity-40"
+                className="px-5 py-2 rounded-full bg-[var(--lt-primary)] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
               >
                 Save
               </button>
@@ -696,7 +649,7 @@ const ToggleRow: React.FC<{
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+      className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer ${
         checked ? 'bg-[var(--lt-primary)]' : 'bg-[var(--lt-outline)]'
       }`}
     >

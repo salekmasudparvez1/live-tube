@@ -13,10 +13,7 @@ const TV_EMBED_VERSION = '2.0';
 const ANDROID_VR_USER_AGENT = `com.google.android.apps.youtube.vr.oculus/${ANDROID_VR_VERSION} (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip`;
 
 const DEFAULT_PIPED_INSTANCES = [
-  'https://pipedapi.kavin.rocks',
-  'https://pipedapi.adminforge.de',
-  'https://api.piped.private.coffee',
-  'https://pipedapi.in.projectsegfau.lt'
+  'https://api.piped.private.coffee'
 ];
 
 const HOME_CATEGORY_QUERIES: Record<string, string> = {
@@ -535,25 +532,33 @@ async function innerTubeSearch(
   return { items: out, continuationToken };
 }
 
-async function fetchPipedJson(instance: string, route: string, timeoutMs = 5500) {
+async function fetchPipedJson(instance: string, route: string, timeoutMs = 4500) {
   const cleaned = instance.trim().replace(/\/+$/, '');
-  const order = Array.from(new Set([cleaned, ...DEFAULT_PIPED_INSTANCES])).filter((u) =>
-    u.startsWith('https://')
-  ).slice(0, 2);
+  const order = Array.from(
+    new Set([cleaned === 'self' ? '' : cleaned, ...DEFAULT_PIPED_INSTANCES])
+  )
+    .filter((u) => u.startsWith('https://'))
+    .slice(0, 2);
 
   let lastErr: Error | null = null;
   for (const base of order) {
     try {
-      const res = await fetchWithTimeout(`${base}${route}`, {
-        headers: { 'User-Agent': DESKTOP_USER_AGENT }
-      }, timeoutMs);
+      const res = await fetchWithTimeout(
+        `${base}${route}`,
+        { headers: { 'User-Agent': DESKTOP_USER_AGENT, Accept: 'application/json' } },
+        timeoutMs
+      );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return { data: await res.json(), instance: base };
+      const text = await res.text();
+      if (!text.trim().startsWith('{') && !text.trim().startsWith('[')) {
+        throw new Error('Upstream returned non-JSON response');
+      }
+      return { data: JSON.parse(text), instance: base };
     } catch (e: any) {
       lastErr = e instanceof Error ? e : new Error(String(e));
     }
   }
-  throw lastErr || new Error('All Piped instances failed');
+  throw lastErr || new Error('All backup Piped instances failed');
 }
 
 function parsePipedVideoItem(obj: any, fallbackChannelId = '', fallbackChannelName = '', fallbackAvatar = '') {
@@ -1883,7 +1888,33 @@ function isAllowedInstanceUrl(rawUrl: string): boolean {
   }
 }
 
-export function createApiApp() {
+export interface CreateApiAppOptions {
+  resolveStreamFallback?: (
+    videoId: string,
+    userCookieHeader?: string
+  ) => Promise<{
+    videoStreams: any[];
+    audioStreams: any[];
+    title?: string;
+    description?: string;
+    channelName?: string;
+    channelId?: string;
+    viewsCount?: number;
+    durationSeconds?: number;
+    thumbnailUrl?: string;
+    sourceInstance?: string;
+  } | null>;
+  getInstanceOverrides?: () => Promise<{
+    mode: 'self-hosted' | 'serverless';
+    ytDlpAvailable: boolean;
+    ytDlpVersion?: string;
+    ffmpegAvailable: boolean;
+    hasServerCookies: boolean;
+    hasProxy: boolean;
+  }>;
+}
+
+export function createApiApp(options?: CreateApiAppOptions) {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
@@ -1891,9 +1922,56 @@ export function createApiApp() {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range');
-    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, X-LiveTube-Client');
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
+  });
+
+  // Self-hosted YouTube instance status & endpoint directory
+  app.get('/api/instance/info', async (req, res) => {
+    try {
+      const [anon, overrides] = await Promise.all([
+        getAnonymousYouTubeSession(false),
+        options?.getInstanceOverrides
+          ? options.getInstanceOverrides()
+          : Promise.resolve({
+              mode: 'serverless' as const,
+              ytDlpAvailable: false,
+              ytDlpVersion: undefined,
+              ffmpegAvailable: false,
+              hasServerCookies: false,
+              hasProxy: false
+            })
+      ]);
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+      const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      const baseOrigin = host ? `${proto}://${host}` : '';
+      return res.json({
+        name: 'LiveTube Self-Instance',
+        mode: overrides.mode,
+        ytDlpAvailable: overrides.ytDlpAvailable,
+        ytDlpVersion: overrides.ytDlpVersion || null,
+        ffmpegAvailable: overrides.ffmpegAvailable,
+        hasServerCookies: overrides.hasServerCookies,
+        hasProxy: overrides.hasProxy,
+        visitorSessionReady: Boolean(anon.visitorData),
+        pipedCompatUrl: baseOrigin ? `${baseOrigin}/api/piped` : '/api/piped',
+        backupInstances: DEFAULT_PIPED_INSTANCES,
+        endpoints: {
+          feed: '/api/feed',
+          search: '/api/search',
+          stream: '/api/stream/:videoId',
+          proxy: '/api/stream-proxy',
+          channel: '/api/channel/:channelId',
+          playlist: '/api/playlist/:playlistId',
+          pipedTrending: '/api/piped/trending',
+          pipedSearch: '/api/piped/search',
+          pipedStreams: '/api/piped/streams/:videoId'
+        }
+      });
+    } catch (e: any) {
+      return res.status(500).json({ error: e?.message || 'Unable to read instance status.' });
+    }
   });
 
   app.get('/api/apk-release', (_req, res) => {
@@ -2170,8 +2248,9 @@ export function createApiApp() {
     if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
       return res.status(400).json({ error: 'Invalid YouTube video ID' });
     }
-    const instance = String(req.query.instance || DEFAULT_PIPED_INSTANCES[0]);
-    const safeInstance = isAllowedInstanceUrl(instance) ? instance : DEFAULT_PIPED_INSTANCES[0];
+    const rawInstance = String(req.query.instance || 'self').trim();
+    const useExternalBackup = rawInstance !== 'self' && isAllowedInstanceUrl(rawInstance);
+    const safeInstance = useExternalBackup ? rawInstance : DEFAULT_PIPED_INSTANCES[0];
     const userCookieHeader = parseIncomingYtCookiesHeader(req.headers['x-youtube-cookies']);
     if (userCookieHeader) {
       res.setHeader('Cache-Control', 'private, no-store');
@@ -2180,7 +2259,9 @@ export function createApiApp() {
     const [nextRes, playerRes, pipedRes] = await Promise.allSettled([
       fetchInnerTubeNext(videoId),
       fetchInnerTubePlayer(videoId, userCookieHeader),
-      fetchPipedJson(safeInstance, `/streams/${videoId}`, 5000)
+      useExternalBackup
+        ? fetchPipedJson(safeInstance, `/streams/${videoId}`, 4500)
+        : Promise.resolve(null)
     ]);
 
     const nextMeta = nextRes.status === 'fulfilled' ? nextRes.value : null;
@@ -2239,25 +2320,121 @@ export function createApiApp() {
       };
     }
 
-    const bestStreamSource =
+    let bestStreamSource: any =
       playerStreams && (playerStreams.videoStreams.length > 0 || playerStreams.audioStreams.length > 0 || playerStreams.hlsUrl)
         ? playerStreams
         : piped && (piped.videoStreams.length > 0 || piped.audioStreams.length > 0 || piped.hlsUrl)
         ? piped
         : null;
 
+    // Self-instance fallback: if InnerTube returned no streams and we haven't queried the live backup Piped instance yet, try it once.
+    if (!bestStreamSource && !useExternalBackup && !userCookieHeader) {
+      try {
+        const backupRes = await fetchPipedJson(DEFAULT_PIPED_INSTANCES[0], `/streams/${videoId}`, 4500);
+        const obj = backupRes?.data;
+        if (obj && (Array.isArray(obj.videoStreams) || Array.isArray(obj.audioStreams))) {
+          const bVideos = Array.isArray(obj.videoStreams)
+            ? obj.videoStreams
+                .filter((s: any) => s?.url)
+                .map((s: any) => ({
+                  url: s.url,
+                  qualityLabel: s.quality || `${s.height || 360}p`,
+                  height: Number(s.height) || 360,
+                  mimeType: s.mimeType || 'video/mp4',
+                  codec: s.codec || '',
+                  fps: Number(s.fps) || 30,
+                  bitrate: Number(s.bitrate) || 0,
+                  isVideoOnly: Boolean(s.videoOnly),
+                  contentLength: Number(s.contentLength) || -1
+                }))
+            : [];
+          const bAudios = Array.isArray(obj.audioStreams)
+            ? obj.audioStreams
+                .filter((s: any) => s?.url)
+                .map((s: any) => ({
+                  url: s.url,
+                  qualityLabel: s.quality || `${Math.round((Number(s.bitrate) || 0) / 1000)} kbps`,
+                  bitrate: Number(s.bitrate) || 0,
+                  mimeType: s.mimeType || 'audio/mp4',
+                  codec: s.codec || '',
+                  contentLength: Number(s.contentLength) || -1
+                }))
+            : [];
+          if (bVideos.length > 0 || bAudios.length > 0) {
+            piped = {
+              videoId,
+              title: obj.title || '',
+              description: obj.description || '',
+              channelName: obj.uploader || '',
+              channelId: String(obj.uploaderUrl || '').replace('/channel/', '').split('?')[0],
+              channelAvatarUrl: obj.uploaderAvatar || '',
+              subscriberCount: typeof obj.uploaderSubscriberCount === 'number' ? obj.uploaderSubscriberCount : -1,
+              viewsCount: typeof obj.views === 'number' ? obj.views : -1,
+              likesCount: typeof obj.likes === 'number' ? obj.likes : -1,
+              durationSeconds: typeof obj.duration === 'number' ? obj.duration : 0,
+              uploadDate: obj.uploadDate || '',
+              thumbnailUrl: obj.thumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+              hlsUrl: obj.hls || null,
+              dashUrl: obj.dash || null,
+              videoStreams: bVideos,
+              audioStreams: bAudios,
+              relatedVideos: Array.isArray(obj.relatedStreams)
+                ? obj.relatedStreams.map((r: any) => parsePipedVideoItem(r)).filter(Boolean)
+                : [],
+              sourceInstance: backupRes.instance,
+              requiresSignIn: false
+            };
+            bestStreamSource = piped;
+          }
+        }
+      } catch {
+        // continue to local yt-dlp fallback below if available
+      }
+    }
+
+    // Self-hosted server.ts fallback: use local yt-dlp (with server/user cookies or proxy) when InnerTube + backup fail.
+    if (!bestStreamSource && options?.resolveStreamFallback) {
+      try {
+        const ytdlpResolved = await options.resolveStreamFallback(videoId, userCookieHeader);
+        if (
+          ytdlpResolved &&
+          (ytdlpResolved.videoStreams.length > 0 || ytdlpResolved.audioStreams.length > 0)
+        ) {
+          bestStreamSource = {
+            ...ytdlpResolved,
+            sourceInstance: ytdlpResolved.sourceInstance || 'Self-Hosted (yt-dlp)',
+            hlsUrl: null,
+            dashUrl: null,
+            requiresSignIn: false
+          };
+          playerStreams && (playerStreams.videoStreams = ytdlpResolved.videoStreams);
+          playerStreams && (playerStreams.audioStreams = ytdlpResolved.audioStreams);
+        }
+      } catch {
+        // leave playabilityReason from InnerTube intact
+      }
+    }
+
     // Keep muxed candidates when one extractor only returns video-only tracks.
     const combinedVideoMap = new Map<string, any>();
-    for (const stream of [...(playerStreams?.videoStreams || []), ...(piped?.videoStreams || [])]) {
+    for (const stream of [
+      ...(bestStreamSource?.videoStreams || []),
+      ...(playerStreams?.videoStreams || []),
+      ...(piped?.videoStreams || [])
+    ]) {
       if (stream?.url && !combinedVideoMap.has(stream.url)) {
         combinedVideoMap.set(stream.url, stream);
       }
     }
     const mergedVideoStreams = Array.from(combinedVideoMap.values());
 
-    // Merge audioStreams across BOTH InnerTube and Piped so background play always has maximum candidates
+    // Merge audioStreams across InnerTube, yt-dlp, and Piped so background play always has maximum candidates
     const combinedAudioMap = new Map<string, any>();
-    for (const a of [...(playerStreams?.audioStreams || []), ...(piped?.audioStreams || [])]) {
+    for (const a of [
+      ...(bestStreamSource?.audioStreams || []),
+      ...(playerStreams?.audioStreams || []),
+      ...(piped?.audioStreams || [])
+    ]) {
       if (a?.url && !combinedAudioMap.has(a.url)) {
         combinedAudioMap.set(a.url, a);
       }
@@ -3131,13 +3308,140 @@ export function createApiApp() {
     }
   });
 
+  // Built-in Piped-compatible self-instance API endpoints (/api/piped/*)
+  const toPipedStreamItem = (v: any) => ({
+    url: `/watch?v=${v.id}`,
+    type: 'stream',
+    title: v.title || '',
+    thumbnail: v.thumbnailUrl || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`,
+    uploaderName: v.channelName || '',
+    uploaderUrl: v.channelId ? `/channel/${v.channelId}` : '',
+    uploaderAvatar: v.channelAvatarUrl || '',
+    uploadedDate: v.publishedText || '',
+    duration: Number(v.durationSeconds) || -1,
+    views: Number(v.viewsCount) || -1,
+    isShort: false
+  });
+
+  app.get('/api/piped/trending', async (_req, res) => {
+    try {
+      const { items } = await innerTubeSearch(HOME_CATEGORY_QUERIES.TRENDING, 'VIDEOS', 'RELEVANCE', 24);
+      return res.json(items.filter((i) => i.kind === 'video').map((i) => toPipedStreamItem(i.video)));
+    } catch (e: any) {
+      return res.status(502).json({ error: e?.message || 'Unable to load trending videos.' });
+    }
+  });
+
+  app.get('/api/piped/search', async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    const filter = String(req.query.filter || 'all').toLowerCase();
+    const typeFilter =
+      filter === 'videos' ? 'VIDEOS' : filter === 'channels' ? 'CHANNELS' : filter === 'playlists' ? 'PLAYLISTS' : 'ALL';
+    if (!q) return res.json({ items: [], nextpage: null });
+    try {
+      const { items, continuationToken } = await innerTubeSearch(q, typeFilter, 'RELEVANCE', 24);
+      const out = items.map((item) => {
+        if (item.kind === 'channel') {
+          return {
+            url: `/channel/${item.id}`,
+            type: 'channel',
+            name: item.name,
+            thumbnail: item.avatarUrl || '',
+            description: item.description || '',
+            subscribers: -1
+          };
+        }
+        if (item.kind === 'playlist') {
+          return {
+            url: `/playlist?list=${item.id}`,
+            type: 'playlist',
+            name: item.title,
+            thumbnail: item.thumbnailUrl || '',
+            uploaderName: item.uploaderName || '',
+            videos: item.videoCount || 0
+          };
+        }
+        return toPipedStreamItem(item.video);
+      });
+      return res.json({ items: out, nextpage: continuationToken || null });
+    } catch (e: any) {
+      return res.status(502).json({ error: e?.message || 'Search failed.' });
+    }
+  });
+
+  app.get('/api/piped/streams/:videoId', async (req, res) => {
+    const videoId = String(req.params.videoId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      return res.status(400).json({ error: 'Invalid YouTube video ID' });
+    }
+    const userCookieHeader = parseIncomingYtCookiesHeader(req.headers['x-youtube-cookies']);
+    try {
+      const [nextRes, playerRes] = await Promise.allSettled([
+        fetchInnerTubeNext(videoId),
+        fetchInnerTubePlayer(videoId, userCookieHeader)
+      ]);
+      const nextMeta = nextRes.status === 'fulfilled' ? nextRes.value : null;
+      const player = playerRes.status === 'fulfilled' ? playerRes.value : null;
+      let vStreams = player?.videoStreams || [];
+      let aStreams = player?.audioStreams || [];
+      if (vStreams.length === 0 && aStreams.length === 0 && options?.resolveStreamFallback) {
+        const ytdlpResolved = await options.resolveStreamFallback(videoId, userCookieHeader).catch(() => null);
+        if (ytdlpResolved) {
+          vStreams = ytdlpResolved.videoStreams;
+          aStreams = ytdlpResolved.audioStreams;
+        }
+      }
+      const proxyUrl = (u: string, c?: string) =>
+        `/api/stream-proxy?url=${encodeURIComponent(u)}${c ? `&client=${encodeURIComponent(c)}` : ''}`;
+      return res.json({
+        title: nextMeta?.title || player?.title || 'YouTube Video',
+        description: nextMeta?.description || player?.description || '',
+        uploader: nextMeta?.channelName || player?.channelName || '',
+        uploaderUrl: nextMeta?.channelId ? `/channel/${nextMeta.channelId}` : '',
+        uploaderAvatar: nextMeta?.channelAvatarUrl || '',
+        thumbnailUrl: player?.thumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        duration: player?.durationSeconds || 0,
+        views: nextMeta?.viewsCount ?? player?.viewsCount ?? -1,
+        likes: nextMeta?.likesCount ?? -1,
+        videoStreams: vStreams.map((s: any) => ({
+          url: proxyUrl(s.url, s.clientType),
+          quality: s.qualityLabel,
+          height: s.height,
+          mimeType: s.mimeType,
+          codec: s.codec,
+          fps: s.fps,
+          bitrate: s.bitrate,
+          videoOnly: Boolean(s.isVideoOnly),
+          contentLength: s.contentLength
+        })),
+        audioStreams: aStreams.map((s: any) => ({
+          url: proxyUrl(s.url, s.clientType),
+          quality: s.qualityLabel,
+          bitrate: s.bitrate,
+          mimeType: s.mimeType,
+          codec: s.codec,
+          contentLength: s.contentLength
+        })),
+        relatedStreams: (nextMeta?.relatedVideos || []).map(toPipedStreamItem)
+      });
+    } catch (e: any) {
+      return res.status(502).json({ error: e?.message || 'Stream resolution failed.' });
+    }
+  });
+
   app.get('/api/diagnostics', async (req, res) => {
-    const instance = String(req.query.instance || DEFAULT_PIPED_INSTANCES[0]).trim().replace(/\/+$/, '');
-    const probe = async (url: string) => {
+    const rawInstance = String(req.query.instance || 'self').trim().replace(/\/+$/, '');
+    const probe = async (url: string, checkJson = false) => {
       const t0 = Date.now();
       try {
         const r = await fetchWithTimeout(url, { headers: { 'User-Agent': DESKTOP_USER_AGENT } }, 5000);
         if (!r.ok) return { ok: false, error: `HTTP ${r.status}` };
+        if (checkJson) {
+          const text = await r.text();
+          if (!text.trim().startsWith('{') && !text.trim().startsWith('[')) {
+            return { ok: false, error: 'Non-JSON response' };
+          }
+        }
         return { ok: true, latencyMs: Date.now() - t0 };
       } catch (e: any) {
         return { ok: false, error: e?.message || 'Connection failed' };
@@ -3145,15 +3449,20 @@ export function createApiApp() {
     };
 
     const ytResult = await probe(
-      'https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=dQw4w9WgXcQ&format=json'
+      'https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=dQw4w9WgXcQ&format=json',
+      true
     );
-    const instResult = isAllowedInstanceUrl(instance)
-      ? await probe(`${instance}/trending?region=US`)
-      : { ok: false, error: 'Instance URL must be a public HTTPS endpoint' };
+    const instResult =
+      rawInstance === 'self' || !rawInstance
+        ? ytResult
+        : isAllowedInstanceUrl(rawInstance)
+        ? await probe(`${rawInstance}/trending?region=US`, true)
+        : { ok: false, error: 'Instance URL must be "self" or a public HTTPS endpoint' };
 
     return res.json({
       youtube: ytResult,
       instance: instResult,
+      mode: rawInstance === 'self' || !rawInstance ? 'self-instance' : 'custom-backup',
       runtime: `Node.js ${process.version}`,
       protocols: ['TLS 1.3', 'TLS 1.2', 'HTTPS']
     });
@@ -3316,21 +3625,6 @@ export function createApiApp() {
     }
   });
 
-  app.get('/api/auth/browsers', (_req, res) => {
-    return res.json({
-      localAvailable: false,
-      browsers: [],
-      mode: 'serverless'
-    });
-  });
-
-  app.post('/api/auth/browser-sync', (_req, res) => {
-    return res.status(501).json({
-      error: 'Direct browser sign-in sync only works when running LiveTube locally on your own computer. On cloud hosting like Vercel, browsers forbid reading YouTube HttpOnly cookies directly.',
-      code: 'SERVERLESS_UNSUPPORTED'
-    });
-  });
-
   app.get('/api/ytdlp/status', (_req, res) => {
     return res.json({
       available: true,
@@ -3369,8 +3663,8 @@ export function createApiApp() {
           return res.status(403).json({
             error:
               resolved.playabilityReason === 'AGE_RESTRICTED'
-                ? 'This video is age-restricted by YouTube. Add your YouTube session cookies in Sign In / Profile.'
-                : 'YouTube requested sign-in verification for this video or server IP. Add your YouTube session cookies in Sign In / Profile.',
+                ? 'This video is age-restricted by YouTube and cannot be downloaded without verification.'
+                : 'YouTube temporarily blocked anonymous downloads for this video.',
             code: 'YT_BOT_CHECK'
           });
         }

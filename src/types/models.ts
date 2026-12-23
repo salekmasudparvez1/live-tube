@@ -204,10 +204,8 @@ export type PlayerEngineMode =
   | 'YOUTUBE_WEB_FALLBACK';
 
 export const DEFAULT_PIPED_INSTANCES = [
-  'https://pipedapi.kavin.rocks',
-  'https://pipedapi.adminforge.de',
-  'https://api.piped.private.coffee',
-  'https://pipedapi.in.projectsegfau.lt'
+  'self',
+  'https://api.piped.private.coffee'
 ];
 
 export interface SubscriptionEntity {
@@ -305,7 +303,7 @@ export interface ImportSummary {
   sourceFormat: string;
 }
 
-export type RouteTab = 'home' | 'subscriptions' | 'search' | 'library' | 'settings' | 'channel' | 'auth';
+export type RouteTab = 'home' | 'subscriptions' | 'search' | 'library' | 'settings' | 'channel';
 
 export interface ChannelRouteParams {
   channelId: string;

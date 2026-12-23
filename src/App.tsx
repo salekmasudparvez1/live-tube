@@ -71,7 +71,6 @@ import { SearchView } from './components/SearchView';
 import { ChannelView } from './components/ChannelView';
 import { LibraryView } from './components/LibraryView';
 import { SettingsView } from './components/SettingsView';
-import { AuthView } from './components/AuthView';
 import { PlayerOverlay } from './components/PlayerOverlay';
 import { ChannelAvatar } from './components/VideoCard';
 import { ApkDownloadModal } from './components/ApkDownloadModal';
@@ -439,7 +438,7 @@ export function App() {
       return;
     }
     setActiveRoute((prev) => {
-      if (prev !== route && prev !== 'channel' && prev !== 'auth') {
+      if (prev !== route && prev !== 'channel') {
         setPreviousRoute(prev);
       }
       return route;
@@ -938,8 +937,6 @@ export function App() {
         setActiveRoute('library');
       } else if (parsed.kind === 'settings') {
         setActiveRoute('settings');
-      } else if (parsed.kind === 'auth') {
-        setActiveRoute('auth');
       } else {
         setHomeCategory(parsed.category);
         setActiveRoute('home');
@@ -1323,8 +1320,7 @@ export function App() {
           const Icon = item.icon;
           const active =
             activeRoute === item.id ||
-            (activeRoute === 'channel' && previousRoute === item.id) ||
-            (activeRoute === 'auth' && item.id === 'settings');
+            (activeRoute === 'channel' && previousRoute === item.id);
           if (!expanded) {
             return (
               <button
@@ -1550,21 +1546,6 @@ export function App() {
             className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--lt-on-surface-var)] hover:text-[var(--lt-on-bg)] hover:bg-[var(--lt-surface-high)] transition-colors"
           >
             {isDarkEffective ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => navigateTo('auth')}
-            title={account.isSignedIn ? account.displayName : 'Local Profile'}
-            aria-label="Local Profile"
-            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[var(--lt-surface-high)] transition-colors"
-          >
-            {account.isSignedIn ? (
-              <span className="w-7 h-7 rounded-full bg-[var(--lt-primary)] text-white text-xs font-bold flex items-center justify-center">
-                {(account.displayName || 'L').charAt(0).toUpperCase()}
-              </span>
-            ) : (
-              <UserCircle2 className="w-5 h-5 text-[var(--lt-on-surface-var)]" />
-            )}
           </button>
         </div>
       </header>
@@ -1792,7 +1773,6 @@ export function App() {
           {activeRoute === 'settings' && (
             <SettingsView
               settings={settings}
-              authProfile={account}
               ytDlpStatus={ytDlpStatus}
               onRefreshYtDlp={refreshYtDlpStatus}
               onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
@@ -1807,46 +1787,9 @@ export function App() {
                   };
                 })
               }
-              onOpenAuth={() => navigateTo('auth')}
-              onSignOut={() => {
-                setAccount({
-                  isSignedIn: false,
-                  displayName: '',
-                  emailOrHandle: '',
-                  avatarUrl: '',
-                  lastVerifiedAtMs: 0
-                });
-                showToast('Signed out of local profile');
-              }}
               onExportFullJson={() => buildFullBackupJson(currentSnapshot())}
               onExportNewPipeJson={() => buildNewPipeSubscriptionsJson(subscriptions)}
               onImportRawText={handleImportRawText}
-            />
-          )}
-
-          {activeRoute === 'auth' && (
-            <AuthView
-              profile={account}
-              onSaveProfile={(profile) => {
-                setAccount(profile);
-                showToast(`Saved profile "${profile.displayName}"`);
-              }}
-              onSessionChanged={(summary) => {
-                if (currentVideo) {
-                  void apiFetchStreamDetails(currentVideo.id, settings.apiInstanceUrl)
-                    .then((details) => {
-                      setStreamDetails(details);
-                    })
-                    .catch(() => {});
-                }
-                if (activePlaylistId) {
-                  void loadWatchPlaylist(activePlaylistId, activePlaylistIndexHint);
-                }
-                if (summary.active) {
-                  showToast('YouTube session saved for playback & downloads');
-                }
-              }}
-              onBack={() => navigateTo(previousRoute)}
             />
           )}
         </main>
@@ -1940,10 +1883,6 @@ export function App() {
           setLibraryTab('downloads');
           setActiveRoute('library');
           setPlayerMinimized(true);
-        }}
-        onOpenAuth={() => {
-          setPlayerMinimized(true);
-          navigateTo('auth');
         }}
         onRetryStream={() => {
           if (currentVideo) {

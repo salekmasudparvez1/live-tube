@@ -26,7 +26,6 @@ import {
   YouTubeAccountProfile
 } from '../types/models';
 import { extractChannelIdFromUrl } from '../utils/format';
-import { getYtCookieRequestHeaders } from '../utils/ytSession';
 
 export const APP_VERSION = '1.1.0';
 export const APP_VERSION_LABEL = 'v1.1';
@@ -116,6 +115,14 @@ export function loadLibrarySnapshot(): LibrarySnapshot {
     writeJson(KEYS.PLAYLISTS, playlists);
   }
   const savedSettings = readJson<Partial<UserSettings>>(KEYS.SETTINGS, {});
+  const migratedInstance =
+    typeof savedSettings.apiInstanceUrl === 'string' &&
+    savedSettings.apiInstanceUrl &&
+    !/pipedapi\.(kavin\.rocks|adminforge\.de|in\.projectsegfau\.lt)/i.test(
+      savedSettings.apiInstanceUrl
+    )
+      ? savedSettings.apiInstanceUrl
+      : 'self';
   return {
     subscriptions: readJson<SubscriptionEntity[]>(KEYS.SUBSCRIPTIONS, []),
     playlists,
@@ -123,7 +130,7 @@ export function loadLibrarySnapshot(): LibrarySnapshot {
     watchHistory: readJson<WatchHistoryEntity[]>(KEYS.WATCH_HISTORY, []),
     downloads: readJson<DownloadEntity[]>(KEYS.DOWNLOADS, []),
     searchHistory: readJson<SearchHistoryEntity[]>(KEYS.SEARCH_HISTORY, []),
-    settings: { ...DEFAULT_SETTINGS, ...savedSettings },
+    settings: { ...DEFAULT_SETTINGS, ...savedSettings, apiInstanceUrl: migratedInstance },
     account: { ...DEFAULT_ACCOUNT, ...readJson<Partial<YouTubeAccountProfile>>(KEYS.ACCOUNT, {}) }
   };
 }
@@ -175,7 +182,13 @@ export function buildFullBackupJson(snapshot: LibrarySnapshot): string {
       sponsorBlockCategories: snapshot.settings.sponsorBlockCategories,
       backgroundPlayEnabled: snapshot.settings.backgroundPlayEnabled,
       preferIpv4: snapshot.settings.preferIpv4,
-      apiInstanceUrl: snapshot.settings.apiInstanceUrl
+      apiInstanceUrl:
+        snapshot.settings.apiInstanceUrl &&
+        !/pipedapi\.(kavin\.rocks|adminforge\.de|in\.projectsegfau\.lt)/i.test(
+          snapshot.settings.apiInstanceUrl
+        )
+          ? snapshot.settings.apiInstanceUrl
+          : 'self'
     }
   };
   return JSON.stringify(backup, null, 2);
@@ -427,7 +440,8 @@ async function clientFallbackPipedFeed(category: HomeCategory, instance: string)
     TRENDING: 'trending'
   };
   const candidates = Array.from(new Set([instance, ...DEFAULT_PIPED_INSTANCES])).filter((u) =>
-    u.startsWith('https://')
+    u.startsWith('https://') &&
+    !/pipedapi\.(kavin\.rocks|adminforge\.de|in\.projectsegfau\.lt)/i.test(u)
   );
   for (const base of candidates) {
     try {
@@ -452,7 +466,8 @@ async function clientFallbackPipedSearch(query: string, typeFilter: SearchTypeFi
   const pipedFilter =
     typeFilter === 'VIDEOS' ? 'videos' : typeFilter === 'CHANNELS' ? 'channels' : typeFilter === 'PLAYLISTS' ? 'playlists' : 'all';
   const candidates = Array.from(new Set([instance, ...DEFAULT_PIPED_INSTANCES])).filter((u) =>
-    u.startsWith('https://')
+    u.startsWith('https://') &&
+    !/pipedapi\.(kavin\.rocks|adminforge\.de|in\.projectsegfau\.lt)/i.test(u)
   );
   for (const base of candidates) {
     try {
@@ -563,9 +578,7 @@ export async function apiResolveDirectInput(input: string): Promise<DirectInputR
 
 export async function apiFetchStreamDetails(videoId: string, instance: string): Promise<StreamDetails> {
   const params = new URLSearchParams({ instance });
-  const r = await fetch(`/api/stream/${encodeURIComponent(videoId)}?${params.toString()}`, {
-    headers: getYtCookieRequestHeaders('/api/stream/')
-  });
+  const r = await fetch(`/api/stream/${encodeURIComponent(videoId)}?${params.toString()}`);
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
     throw new Error(err.error || 'Failed to load video details');
@@ -583,7 +596,8 @@ export async function apiFetchDirectAudioStreams(
 ): Promise<AudioStreamOption[]> {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
   const candidates = Array.from(new Set([instance, ...DEFAULT_PIPED_INSTANCES])).filter((u) =>
-    u.startsWith('https://')
+    u.startsWith('https://') &&
+    !/pipedapi\.(kavin\.rocks|adminforge\.de|in\.projectsegfau\.lt)/i.test(u)
   );
   const collected: AudioStreamOption[] = [];
   const seen = new Set<string>();
@@ -648,9 +662,7 @@ export async function apiFetchPlaylist(
   instance: string
 ): Promise<PlaylistDetail> {
   const params = new URLSearchParams({ instance });
-  const r = await fetch(`/api/playlist/${encodeURIComponent(playlistId)}?${params.toString()}`, {
-    headers: getYtCookieRequestHeaders('/api/playlist/')
-  });
+  const r = await fetch(`/api/playlist/${encodeURIComponent(playlistId)}?${params.toString()}`);
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
     throw new Error(err.error || 'Unable to load playlist');

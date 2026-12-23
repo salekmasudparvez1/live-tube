@@ -100,7 +100,7 @@ export const WelcomeGuideModal: React.FC<WelcomeGuideModalProps> = ({
 
           <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--lt-bg)] text-[12px] text-[var(--lt-on-surface-var)]">
             <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-            <span>কোনো অ্যাকাউন্ট বা লগইনের প্রয়োজন নেই — সবকিছু আপনার ডিভাইসেই সেভ থাকে।</span>
+            <span>সাধারণ ভিডিও দেখার জন্য কোনো লগইনের প্রয়োজন নেই — সবকিছু আপনার ডিভাইসেই সেভ থাকে।</span>
           </div>
         </div>
 

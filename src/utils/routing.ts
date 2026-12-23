@@ -9,7 +9,6 @@ export type ParsedAppRoute =
   | { kind: 'subscriptions' }
   | { kind: 'library'; libTab: LibrarySubTab }
   | { kind: 'settings' }
-  | { kind: 'auth' }
   | { kind: 'home'; category: HomeCategory };
 
 const VALID_VIDEO_ID = /^[a-zA-Z0-9_-]{11}$/;
@@ -72,9 +71,6 @@ export function parseAppUrl(pathname: string, search: string): ParsedAppRoute {
   if (path === '/settings') {
     return { kind: 'settings' };
   }
-  if (path === '/account' || path === '/auth') {
-    return { kind: 'auth' };
-  }
 
   const cat = (params.get('category') || '').toUpperCase();
   if (VALID_CATEGORIES.has(cat)) {
@@ -128,8 +124,6 @@ export function buildAppUrl(options: {
       return '/feed/you';
     case 'settings':
       return '/settings';
-    case 'auth':
-      return '/account';
     default:
       return '/';
   }

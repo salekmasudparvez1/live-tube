@@ -6,7 +6,6 @@ import {
   Download,
   HardDrive,
   Headphones,
-  KeyRound,
   Loader2,
   Play,
   Video,
@@ -43,7 +42,6 @@ interface DownloadSheetModalProps {
     ytdlpQuality?: string
   ) => void;
   onOpenDownloads?: () => void;
-  onOpenAuth?: () => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -174,7 +172,6 @@ export const DownloadSheetModal: React.FC<DownloadSheetModalProps> = ({
   onClose,
   onDownloadOffline,
   onOpenDownloads,
-  onOpenAuth,
   onNotify
 }) => {
   const [mediaTab, setMediaTab] = useState<'video' | 'audio'>('video');
@@ -496,31 +493,12 @@ export const DownloadSheetModal: React.FC<DownloadSheetModalProps> = ({
           )}
 
           {/* Error Feedback Banner */}
-          {(deviceError || latestFailedForPreset?.errorMessage) && !activeDownload && (() => {
-            const errMsg = deviceError || latestFailedForPreset?.errorMessage || '';
-            const needsSession = /bot check|sign.?in|age.?restrict|anonymous downloads|cookies/i.test(errMsg);
-            return (
-              <div className="rounded-xl bg-[var(--lt-error)]/10 border border-[var(--lt-error)]/30 p-3 text-xs text-[var(--lt-error)] leading-relaxed space-y-2.5">
-                <div className="flex items-start gap-2.5">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <div className="min-w-0 flex-1">{errMsg}</div>
-                </div>
-                {needsSession && onOpenAuth && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenAuth();
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--lt-on-bg)] text-[var(--lt-bg)] font-semibold hover:opacity-90 transition-opacity"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    <span>Add YouTube Session Cookies</span>
-                  </button>
-                )}
-              </div>
-            );
-          })()}
+          {(deviceError || latestFailedForPreset?.errorMessage) && !activeDownload && (
+            <div className="rounded-xl bg-[var(--lt-error)]/10 border border-[var(--lt-error)]/30 p-3 text-xs text-[var(--lt-error)] leading-relaxed flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1">{deviceError || latestFailedForPreset?.errorMessage}</div>
+            </div>
+          )}
         </div>
 
         {/* Footer Actions — Primary Offline Storage + Secondary Browser Download */}
