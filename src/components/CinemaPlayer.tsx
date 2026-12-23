@@ -100,6 +100,8 @@ interface CinemaPlayerProps {
   nativeVideoSrc: string;
   stats: CinemaStats;
   embedErrorCode?: number | null;
+  autoMutedByPolicy?: boolean;
+  onUnmuteFromBanner?: () => void;
   requiresSignIn?: boolean;
   playabilityReason?: 'AGE_RESTRICTED' | 'BOT_CHECK' | 'LOGIN_REQUIRED' | 'UNAVAILABLE' | null;
   playabilityMessage?: string | null;
@@ -217,6 +219,8 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
   nativeVideoSrc,
   stats,
   embedErrorCode = null,
+  autoMutedByPolicy = false,
+  onUnmuteFromBanner,
   requiresSignIn = false,
   playabilityReason = null,
   playabilityMessage = null,
@@ -667,17 +671,15 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
     });
   }, [availableVideoStreams]);
 
-  const showPosterIntroCurtain =
-    isEmbedEngine && !interactiveEmbed && !isRestrictedBlocked && !hasStartedPlayback && !isWaitingForStream;
-  const showPausedCinemaVeil =
-    isEmbedEngine && !interactiveEmbed && !isRestrictedBlocked && hasStartedPlayback && !isPlaying && !hasEnded && !isCompactPopup;
+  // Exact YouTube-style playback: NEVER block the frame with intro curtains or blurred pause veils
+  const showPosterIntroCurtain = false;
+  const showPausedCinemaVeil = false;
   const shouldHideChrome =
     isScreenLocked ||
     (!isCompactPopup &&
       !isRestrictedBlocked &&
       !controlsVisible &&
       isPlaying &&
-      (!isEmbedEngine || hasStartedPlayback) &&
       !settingsOpen &&
       !contextMenu &&
       !hasEnded &&
@@ -716,22 +718,8 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
       >
         {/* === MEDIA STAGE === */}
         {isWaitingForStream ? (
-          <div className="relative w-full h-full flex flex-col items-center justify-center">
-            <img
-              src={video.thumbnailUrl}
-              alt={video.title}
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-35 blur-md scale-105"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/50 to-black/50" />
-            <div className="relative z-10 flex flex-col items-center gap-3 text-white">
-              <div className="w-14 h-14 rounded-2xl bg-black/45 backdrop-blur-xl ring-1 ring-white/15 flex items-center justify-center">
-                <Loader2 className="w-7 h-7 text-[var(--lt-primary)] animate-spin" />
-              </div>
-              <span className="text-xs font-medium tracking-wide text-white/80">
-                Preparing HD stream…
-              </span>
-            </div>
+          <div className="relative w-full h-full bg-black flex items-center justify-center">
+            <Loader2 className="w-9 h-9 text-white/80 animate-spin" />
           </div>
         ) : isAudioOnly ? (
           /* === STUDIO AUDIO VISUALIZER STAGE === */
@@ -855,6 +843,8 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
               aspectFit === 'cover' ? 'object-cover' : 'object-contain'
             }`}
           />
+        ) : isRestrictedBlocked ? (
+          <div className="relative w-full h-full bg-black" />
         ) : (
           /* === TIER 2: CHROMELESS YOUTUBE IFRAME WRAPPED IN CUSTOM CINEMA SHELL === */
           <div className="relative w-full h-full overflow-hidden">
@@ -875,145 +865,73 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
           </div>
         )}
 
-        {/* === POSTER INTRO CURTAIN (Hides YouTube initial button/title flash!) === */}
-        {showPosterIntroCurtain && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#060608] transition-opacity duration-300">
-            <img
-              src={video.thumbnailUrl}
-              alt={video.title}
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-55 scale-[1.02]"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-black/50" />
-            <button
-              type="button"
-              onClick={triggerPlayToggleWithBurst}
-              aria-label="Play video"
-              className="relative z-10 group w-20 h-20 rounded-full bg-black/45 hover:bg-[var(--lt-primary)] backdrop-blur-xl ring-1 ring-white/25 flex items-center justify-center text-white shadow-2xl transition-all duration-200 hover:scale-105 cursor-pointer"
-            >
-              {isLoading ? (
-                <Loader2 className="w-8 h-8 animate-spin" />
-              ) : (
-                <Play className="w-8 h-8 ml-1 fill-current" />
-              )}
-            </button>
-            <div className="relative z-10 mt-4 text-center px-6 max-w-lg">
-              <div className="text-sm sm:text-base font-display font-semibold text-white line-clamp-1">
-                {video.title}
-              </div>
-              <div className="text-xs text-white/70 mt-0.5">
-                {channelName}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* === PAUSED CINEMA VEIL (Masks YouTube pause "More videos" & watermark!) === */}
-        {showPausedCinemaVeil && (
-          <div
-            onClick={triggerPlayToggleWithBurst}
-            className="absolute inset-0 z-10 bg-black/42 backdrop-blur-[3px] flex flex-col items-center justify-center cursor-pointer transition-opacity duration-200"
+        {/* Minimal single-tap unmute chip only when browser policy forces muted autoplay */}
+        {autoMutedByPolicy && isMuted && !isCompactPopup && !isRestrictedBlocked && !hasEnded && (
+          <button
+            type="button"
+            data-no-drag="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              onUnmuteFromBanner?.();
+            }}
+            className="absolute top-3 left-3 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 hover:bg-black/90 ring-1 ring-white/20 text-white text-xs font-medium backdrop-blur-md transition-colors cursor-pointer"
           >
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                triggerPlayToggleWithBurst();
-              }}
-              aria-label="Resume playback"
-              className="w-18 h-18 rounded-full bg-black/55 hover:bg-[var(--lt-primary)] backdrop-blur-xl ring-1 ring-white/25 flex items-center justify-center text-white shadow-2xl transition-all duration-200 hover:scale-105"
-            >
-              <Play className="w-7 h-7 ml-1 fill-current" />
-            </button>
-            <div className="mt-3 text-xs font-medium text-white/80 tracking-wide">
-              Paused · Click to resume
-            </div>
-          </div>
+            <VolumeX className="w-3.5 h-3.5" />
+            <span>Tap to unmute</span>
+          </button>
         )}
 
-        {/* === AGE-RESTRICTED / EMBED BLOCKED RECOVERY CARD === */}
+        {/* === MINIMAL SIGN-IN / UNAVAILABLE OVERLAY (Never flashes YouTube's blocked iframe!) === */}
         {isRestrictedBlocked && !isCompactPopup && (
           <div
             data-no-drag="true"
-            className="absolute inset-0 z-30 flex items-center justify-center p-4 sm:p-6 bg-[#07070a]/92 backdrop-blur-md"
+            className="absolute inset-0 z-30 flex items-center justify-center p-5 bg-[#09090b]"
           >
-            <img
-              src={video.thumbnailUrl}
-              alt=""
-              aria-hidden="true"
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-18 blur-xl pointer-events-none"
-            />
-            <div className="relative z-10 max-w-md w-full rounded-2xl bg-[#121318]/92 border border-white/12 p-5 sm:p-6 text-center text-white shadow-2xl space-y-3.5">
-              <div className="mx-auto w-11 h-11 rounded-full bg-[var(--lt-primary)]/20 text-[var(--lt-primary)] flex items-center justify-center">
-                <KeyRound className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-base sm:text-lg font-display font-bold leading-snug">
+            <div className="max-w-sm w-full text-center text-white space-y-4">
+              <div className="space-y-1.5">
+                <h3 className="text-base sm:text-lg font-display font-semibold tracking-tight">
                   {playabilityReason === 'AGE_RESTRICTED'
-                    ? 'Age-restricted on YouTube'
+                    ? 'Sign in to watch this video'
                     : playabilityReason === 'BOT_CHECK'
-                    ? 'Sign-in verification required'
-                    : embedErrorCode
-                    ? `Embedded playback blocked (code ${embedErrorCode})`
-                    : 'Sign-in required to play'}
+                    ? 'Verification required'
+                    : 'Playback restricted'}
                 </h3>
-                <p className="text-xs sm:text-sm text-white/75 leading-relaxed">
-                  {playabilityMessage ||
-                    (playabilityReason === 'AGE_RESTRICTED'
-                      ? 'YouTube blocks age-restricted videos in embedded players without a signed-in YouTube session.'
-                      : 'YouTube restricted playing this video inside an embedded frame.')}
+                <p className="text-xs sm:text-[13px] text-white/60 leading-relaxed">
+                  {playabilityReason === 'AGE_RESTRICTED'
+                    ? 'YouTube requires an age-verified account cookie for this video.'
+                    : playabilityMessage || 'YouTube blocked anonymous playback for this video.'}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                <a
-                  href={`https://www.youtube.com/watch?v=${video.id}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-[#0f0f0f] text-xs font-bold hover:bg-white/90 transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Watch on YouTube</span>
-                </a>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
                 {onOpenAuth && (
                   <button
                     type="button"
                     onClick={onOpenAuth}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--lt-primary)] text-white text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-[#0f0f0f] text-xs font-semibold hover:bg-white/90 transition-colors cursor-pointer"
                   >
                     <KeyRound className="w-3.5 h-3.5" />
-                    <span>Add YouTube Session</span>
+                    <span>Sign In</span>
                   </button>
                 )}
                 {nextVideo && (
                   <button
                     type="button"
                     onClick={onPlayNext}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/14 hover:bg-white/22 ring-1 ring-white/18 text-white text-xs font-bold transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FF0000] text-white text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
                   >
                     <SkipForward className="w-3.5 h-3.5" />
-                    <span>Skip to Next</span>
+                    <span>Next Video</span>
                   </button>
                 )}
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-white/70 pt-0.5">
-                <button
-                  type="button"
-                  onClick={onToggleInteractiveEmbed}
-                  className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/18 text-white/90 transition-colors"
+                <a
+                  href={`https://www.youtube.com/watch?v=${video.id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/12 hover:bg-white/20 text-white text-xs font-medium transition-colors"
                 >
-                  Show native embed
-                </button>
-                {onRetryStream && (
-                  <button
-                    type="button"
-                    onClick={onRetryStream}
-                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/10 hover:bg-white/18 text-white/90 transition-colors"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>Retry</span>
-                  </button>
-                )}
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>YouTube</span>
+                </a>
               </div>
             </div>
           </div>
@@ -1052,69 +970,10 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
           </div>
         )}
 
-        {/* === RESPONSIVE CENTER TRANSPORT (Mobile rewind/play/forward + desktop paused center button) === */}
-        {!isCompactPopup &&
-          !isScreenLocked &&
-          !isAudioOnly &&
-          !hasEnded &&
-          !isRestrictedBlocked &&
-          !showPosterIntroCurtain &&
-          !showPausedCinemaVeil &&
-          (!isEmbedEngine || !interactiveEmbed) &&
-          !shouldHideChrome &&
-          !isBuffering && (
-            <div
-              data-no-drag="true"
-              className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center gap-6"
-            >
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  triggerSeekRipple('left', 10);
-                }}
-                aria-label="Rewind 10 seconds"
-                className="pointer-events-auto sm:hidden w-11 h-11 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15 text-white flex items-center justify-center active:scale-95 transition-transform"
-              >
-                <RotateCcw className="w-5 h-5" />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  triggerPlayToggleWithBurst();
-                }}
-                aria-label={isPlaying ? 'Pause' : 'Play'}
-                className={`pointer-events-auto w-14 h-14 rounded-full bg-black/62 backdrop-blur-md ring-1 ring-white/25 text-white flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shadow-xl ${
-                  isPlaying ? 'sm:hidden' : 'flex'
-                }`}
-              >
-                {isPlaying ? (
-                  <Pause className="w-6 h-6 fill-current" />
-                ) : (
-                  <Play className="w-6 h-6 ml-0.5 fill-current" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  triggerSeekRipple('right', 10);
-                }}
-                aria-label="Forward 10 seconds"
-                className="pointer-events-auto sm:hidden w-11 h-11 rounded-full bg-black/55 backdrop-blur-md ring-1 ring-white/15 text-white flex items-center justify-center active:scale-95 transition-transform"
-              >
-                <RotateCw className="w-5 h-5" />
-              </button>
-            </div>
-          )}
-
-        {/* === BUFFERING SPINNER === */}
-        {(isBuffering || (isLoading && !isWaitingForStream && !showPosterIntroCurtain)) && !hasEnded && (
+        {/* === SUBTLE BUFFERING SPINNER (Exact YouTube style) === */}
+        {isBuffering && !hasEnded && !isRestrictedBlocked && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
-            <div className="w-12 h-12 rounded-full bg-black/50 backdrop-blur-md ring-1 ring-white/15 flex items-center justify-center">
-              <Loader2 className="w-6 h-6 text-white animate-spin" />
-            </div>
+            <Loader2 className="w-11 h-11 text-white/85 animate-spin drop-shadow-md" />
           </div>
         )}
 
@@ -1297,48 +1156,28 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
           </div>
         )}
 
-        {/* === TOP CINEMA OVERLAY BAR (Auto-hides cleanly) === */}
-        {!isCompactPopup && !showPosterIntroCurtain && !hasEnded && (
+        {/* === FULLSCREEN-ONLY MINIMAL TITLE (Exact YouTube inline cleanliness) === */}
+        {isFullscreen && !isCompactPopup && !hasEnded && (
           <div
-            className={`absolute top-0 inset-x-0 z-20 px-4 pt-3 pb-10 bg-gradient-to-b from-black/78 via-black/32 to-transparent flex items-start justify-between gap-3 transition-opacity duration-200 pointer-events-none ${
+            className={`absolute top-0 inset-x-0 z-20 px-5 pt-4 pb-10 bg-gradient-to-b from-black/70 to-transparent transition-opacity duration-200 pointer-events-none ${
               shouldHideChrome ? 'opacity-0' : 'opacity-100'
             }`}
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <ChannelAvatar
-                avatarUrl={channelAvatar}
-                channelName={channelName}
-                className="w-8 h-8 ring-1 ring-white/20 shrink-0"
-              />
-              <div className="min-w-0">
-                <div className="text-xs sm:text-sm font-display font-semibold text-white truncate drop-shadow-sm">
-                  {video.title}
-                </div>
-                <div className="text-[11px] text-white/70 flex items-center gap-1.5 truncate">
-                  <span className="truncate">{channelName}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="whitespace-nowrap font-mono-num">{qualityBadge}</span>
-                  {isDualTrack && !isAudioOnly && engineMode === 'HTML5_NATIVE' && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="whitespace-nowrap">Direct HD</span>
-                    </>
-                  )}
-                </div>
-              </div>
+            <div className="text-base sm:text-lg font-medium text-white truncate drop-shadow-sm">
+              {video.title}
             </div>
           </div>
         )}
 
-        {/* === BOTTOM FLOATING GLASS CONTROL DOCK (Responsive Studio Style) === */}
+        {/* === EXACT YOUTUBE-STYLE BORDERLESS BOTTOM CONTROL BAR === */}
         {!isCompactPopup && !showPosterIntroCurtain && !isRestrictedBlocked && !hasEnded && !isScreenLocked && (!isEmbedEngine || !interactiveEmbed) && (
           <div
             data-no-drag="true"
-            className={`absolute bottom-0 inset-x-0 z-20 px-1.5 sm:px-3.5 pb-1.5 sm:pb-3 pt-10 bg-gradient-to-t from-black/88 via-black/38 to-transparent transition-opacity duration-200 ${
+            className={`absolute bottom-0 inset-x-0 z-20 px-2.5 sm:px-3.5 pb-1.5 sm:pb-2 pt-10 bg-gradient-to-t from-black/80 via-black/32 to-transparent transition-opacity duration-200 ${
               shouldHideChrome ? 'opacity-0 pointer-events-none' : 'opacity-100'
             }`}
           >
-            <div className="rounded-xl sm:rounded-2xl bg-black/60 backdrop-blur-xl ring-1 ring-white/14 px-2 sm:px-3.5 pt-1.5 sm:pt-2 pb-1 sm:pb-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.55)]">
+            <div className="w-full">
               {/* Precision Hover Timeline Scrubber */}
               <div
                 ref={scrubTrackRef}
@@ -1378,12 +1217,12 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                   </div>
                 )}
 
-                {/* Track Rail */}
-                <div className="relative w-full h-1 group-hover:h-[6px] transition-[height] duration-150 rounded-full bg-white/20 overflow-hidden">
+                {/* Track Rail (YouTube classic crisp red bar) */}
+                <div className="relative w-full h-[3px] group-hover:h-[5px] transition-[height] duration-150 bg-white/25 overflow-hidden">
                   {/* Buffered progress */}
                   {bufferedPct > 0 && (
                     <div
-                      className="absolute inset-y-0 left-0 bg-white/30"
+                      className="absolute inset-y-0 left-0 bg-white/45"
                       style={{ width: `${bufferedPct}%` }}
                     />
                   )}
@@ -1407,7 +1246,7 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                     })}
                   {/* Played progress */}
                   <div
-                    className="absolute inset-y-0 left-0 bg-gradient-to-r from-[#ff2450] to-[#ff0033]"
+                    className="absolute inset-y-0 left-0 bg-[#FF0000]"
                     style={{ width: `${progressPct}%` }}
                   />
                   {/* Chapter divider ticks */}
@@ -1426,8 +1265,8 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
 
                 {/* Scrub Handle Knob */}
                 <div
-                  className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-[0_0_0_3px_rgba(255,0,51,0.38)] transition-transform duration-150 ${
-                    isScrubbing ? 'scale-125' : 'scale-0 group-hover:scale-100'
+                  className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#FF0000] transition-transform duration-150 ${
+                    isScrubbing ? 'scale-110' : 'scale-0 group-hover:scale-100'
                   }`}
                   style={{ left: `${progressPct}%` }}
                 />
@@ -1567,64 +1406,8 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                   )}
                 </div>
 
-                {/* Right Studio Utility Cluster */}
+                {/* Right Controls (Exact YouTube minimal utility cluster) */}
                 <div className="flex items-center gap-0.5 shrink-0 relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggleLoop();
-                      flashOsd(!isLooping ? 'Loop On' : 'Loop Off');
-                    }}
-                    title={isLooping ? 'Loop enabled' : 'Loop video'}
-                    aria-label="Toggle loop"
-                    className={`hidden md:flex w-8 h-8 rounded-lg items-center justify-center transition-colors ${
-                      isLooping ? 'bg-white/20 text-white' : 'hover:bg-white/14 text-white/75'
-                    }`}
-                  >
-                    <Repeat className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      toggleScreenLock(true);
-                    }}
-                    title="Lock screen"
-                    aria-label="Lock screen"
-                    className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/14 text-white/85 transition-colors shrink-0"
-                  >
-                    <Lock className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggleAudioOnly(!isAudioOnly);
-                      flashOsd(!isAudioOnly ? 'Studio Audio Mode' : 'Video Mode');
-                    }}
-                    title="Toggle Audio-Only Mode"
-                    aria-label="Toggle audio-only mode"
-                    className={`hidden sm:flex w-8 h-8 rounded-lg items-center justify-center transition-colors shrink-0 ${
-                      isAudioOnly ? 'bg-[var(--lt-primary)] text-white' : 'hover:bg-white/14 text-white/80'
-                    }`}
-                  >
-                    <Headphones className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggleAmbientGlow();
-                      flashOsd(!ambientGlow ? 'Ambient Glow On' : 'Ambient Glow Off');
-                    }}
-                    title="Toggle Ambient Cinema Glow"
-                    aria-label="Toggle ambient glow"
-                    className={`hidden lg:flex w-8 h-8 rounded-lg items-center justify-center transition-colors ${
-                      ambientGlow ? 'bg-white/18 text-white' : 'hover:bg-white/14 text-white/65'
-                    }`}
-                  >
-                    <Sparkles className="w-4 h-4" />
-                  </button>
 
                   {/* Pro Settings Popover Trigger */}
                   <div ref={settingsRef} className="relative">
@@ -1725,11 +1508,22 @@ export const CinemaPlayer: React.FC<CinemaPlayerProps> = ({
                             <button
                               type="button"
                               onClick={() => {
+                                onToggleLoop();
+                                flashOsd(!isLooping ? 'Loop On' : 'Loop Off');
+                              }}
+                              className="w-full px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between"
+                            >
+                              <span className="text-white/85">Loop video</span>
+                              <span className="text-white/60">{isLooping ? 'On' : 'Off'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
                                 onToggleAudioOnly(!isAudioOnly);
-                                flashOsd(!isAudioOnly ? 'Studio Audio Mode' : 'Video Mode');
+                                flashOsd(!isAudioOnly ? 'Audio Mode' : 'Video Mode');
                                 setSettingsOpen(false);
                               }}
-                              className="w-full sm:hidden px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between"
+                              className="w-full px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between"
                             >
                               <span className="text-white/85">Audio-only mode</span>
                               <span className="text-white/60">{isAudioOnly ? 'On' : 'Off'}</span>

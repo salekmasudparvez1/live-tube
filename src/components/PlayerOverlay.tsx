@@ -288,7 +288,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   onRetryStream,
   onNotify
 }) => {
-  const [engineMode, setEngineMode] = useState<PlayerEngineMode>('YOUTUBE_EMBED_FALLBACK');
+  const [engineMode, setEngineMode] = useState<PlayerEngineMode>('HTML5_NATIVE');
   const [useNoCookie, setUseNoCookie] = useState(true);
   const [selectedVideoStream, setSelectedVideoStream] = useState<VideoStreamOption | null>(null);
   const [selectedAudioStream, setSelectedAudioStream] = useState<AudioStreamOption | null>(null);
@@ -309,12 +309,17 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const [bufferedSec, setBufferedSec] = useState(0);
   const [avDriftMs, setAvDriftMs] = useState<number | null>(null);
   const [isMuted, setIsMuted] = useState(false);
+  const [autoMutedByPolicy, setAutoMutedByPolicy] = useState(false);
   const [volume, setVolume] = useState(1);
   const [currentSec, setCurrentSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
   const [playbackSpeed, setPlaybackSpeed] = useState(1.0);
   const [isLooping, setIsLooping] = useState(false);
-  const [ambientGlow, setAmbientGlow] = useState(true);
+  const [ambientGlow, setAmbientGlow] = useState(false);
+  const autoPlayAttemptedForSrcRef = useRef<string>('');
+  const embedAutoMuteTimerRef = useRef<number | null>(null);
+  const autoSkippedRestrictedCountRef = useRef(0);
+  const autoSkippedIdsRef = useRef<Set<string>>(new Set());
   const [aspectFit, setAspectFit] = useState<'contain' | 'cover'>('contain');
   const [interactiveEmbed, setInteractiveEmbed] = useState(false);
   const [showStats, setShowStats] = useState(false);
@@ -415,7 +420,9 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     setDescExpanded(false);
     setNativeErrorHint(null);
     setUseNoCookie(true);
-    setEngineMode('YOUTUBE_EMBED_FALLBACK');
+    setEngineMode('HTML5_NATIVE');
+    setSelectedVideoStream(null);
+    setSelectedAudioStream(null);
     setAudioCandidates([]);
     setAudioCandidateIndex(0);
     setAudioDirectTried(false);
@@ -426,6 +433,12 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     setBufferedSec(0);
     setAvDriftMs(null);
     setInteractiveEmbed(false);
+    setAutoMutedByPolicy(false);
+    autoPlayAttemptedForSrcRef.current = '';
+    if (embedAutoMuteTimerRef.current) {
+      window.clearTimeout(embedAutoMuteTimerRef.current);
+      embedAutoMuteTimerRef.current = null;
+    }
     failedDualStreamRef.current = false;
     audioDirectFetchingRef.current = false;
     pendingResumeSecRef.current = null;
@@ -634,11 +647,11 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       if (muxedFallback) {
         if (currentSecRef.current > 1) pendingResumeSecRef.current = currentSecRef.current;
         setSelectedVideoStream(muxedFallback);
-        setNativeErrorHint('Switched to standard direct stream for uninterrupted playback.');
+        setNativeErrorHint(null);
         return;
       }
     }
-    setNativeErrorHint('Switched to Cinema Embed failover for smooth playback.');
+    setNativeErrorHint(null);
     setUseNoCookie(true);
     setEngineMode('YOUTUBE_EMBED_FALLBACK');
   }, [engineMode, isAudioOnly, offlineMediaUrl, selectedVideoStream?.isVideoOnly, streamDetails?.videoStreams]);
@@ -663,7 +676,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       } else if (vid.paused && !aud.paused) {
         aud.pause();
       }
-    }, 450);
+    }, 250);
     return () => window.clearInterval(timer);
   }, [isDualTrackActive]);
 
@@ -681,7 +694,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
   // 9s stalled/buffering watchdog for native video playback (allows high-bitrate 1080p buffers)
   useEffect(() => {
-    if (offlineMediaUrl || !video || isAudioOnly || engineMode !== 'HTML5_NATIVE') return;
+    if (offlineMediaUrl || !video || isAudioOnly || engineMode !== 'HTML5_NATIVE' || !selectedVideoStream) return;
     const timer = window.setTimeout(() => {
       const el = nativeVideoRef.current;
       if (el && el.readyState < 2) {
@@ -748,22 +761,41 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       if (typeof event.data !== 'string') return;
       try {
         const data = JSON.parse(event.data);
+        // Auto-start YouTube fallback iframe immediately onReady (muting once if browser blocks unmuted autoplay)
+        if (data?.event === 'onReady') {
+          iframeRef.current?.contentWindow?.postMessage(
+            JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+            '*'
+          );
+          if (embedAutoMuteTimerRef.current) window.clearTimeout(embedAutoMuteTimerRef.current);
+          embedAutoMuteTimerRef.current = window.setTimeout(() => {
+            if (!isPlaying && !streamDetails?.requiresSignIn) {
+              iframeRef.current?.contentWindow?.postMessage(
+                JSON.stringify({ event: 'command', func: 'mute', args: [] }),
+                '*'
+              );
+              iframeRef.current?.contentWindow?.postMessage(
+                JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+                '*'
+              );
+              setIsMuted(true);
+              setAutoMutedByPolicy(true);
+            }
+          }, 1100);
+          return;
+        }
         // Handle YouTube IFrame API errors (Error 2, 5, 100, 101, 150, 152, 153) automatically
         if (data?.event === 'onError') {
           const code = Number(data.info) || 150;
           setIsPlaying(false);
           setIsBuffering(false);
           if (engineMode === 'YOUTUBE_EMBED_FALLBACK' && useNoCookie && !streamDetails?.requiresSignIn) {
-            setNativeErrorHint(`Embed fallback (code ${code}): switching to standard YouTube player…`);
+            setNativeErrorHint(null);
             setUseNoCookie(false);
             setEngineMode('YOUTUBE_WEB_FALLBACK');
           } else {
             setEmbedErrorCode(code);
-            setNativeErrorHint(
-              streamDetails?.playabilityReason === 'AGE_RESTRICTED'
-                ? 'This video is age-restricted by YouTube. Add a YouTube session in Profile or watch on YouTube.'
-                : `This video restricts embedded playback (code ${code}). Watch on YouTube or switch engine.`
-            );
+            setNativeErrorHint(null);
           }
           return;
         }
@@ -786,6 +818,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
             setIsPlaying(st === 1);
             setIsBuffering(st === 3);
             if (st === 1) {
+              if (embedAutoMuteTimerRef.current) {
+                window.clearTimeout(embedAutoMuteTimerRef.current);
+                embedAutoMuteTimerRef.current = null;
+              }
               setHasStartedPlayback(true);
               setHasEnded(false);
             } else if (st === 0) {
@@ -821,8 +857,12 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     return () => {
       window.removeEventListener('message', onMessage);
       window.clearInterval(ping);
+      if (embedAutoMuteTimerRef.current) {
+        window.clearTimeout(embedAutoMuteTimerRef.current);
+        embedAutoMuteTimerRef.current = null;
+      }
     };
-  }, [engineMode, video, reportProgress, autoPlayNext, streamDetails, onPlayVideo, isAudioOnly, isLooping, useNoCookie, durationSec]);
+  }, [engineMode, video, reportProgress, autoPlayNext, streamDetails, onPlayVideo, isAudioOnly, isLooping, useNoCookie, durationSec, isPlaying]);
 
   // Apply playback speed & volume to native media (including dual-track audio)
   useEffect(() => {
@@ -1034,6 +1074,49 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     [onPlayPlaylistVideo, onPlayVideo, isAudioOnly]
   );
 
+  // Warm up server self-cookie anonymous YouTube visitor session once on mount
+  useEffect(() => {
+    void fetch('/api/session/self', { credentials: 'include' }).catch(() => {});
+  }, []);
+
+  // Reset consecutive auto-skip counter once a video starts playing normally
+  useEffect(() => {
+    if (hasStartedPlayback) {
+      autoSkippedRestrictedCountRef.current = 0;
+    }
+  }, [hasStartedPlayback]);
+
+  // Reset skip tracker when switching playlists
+  useEffect(() => {
+    autoSkippedIdsRef.current.clear();
+    autoSkippedRestrictedCountRef.current = 0;
+  }, [activePlaylistId]);
+
+  // Auto-skip genuinely restricted items inside a playlist so playback continues smoothly
+  useEffect(() => {
+    if (
+      !video ||
+      !autoPlayNext ||
+      offlineMediaUrl ||
+      !playlistNextEntry ||
+      !streamDetails ||
+      streamDetails.videoId !== video.id ||
+      !streamDetails.requiresSignIn ||
+      streamDetails.videoStreams.length > 0
+    ) {
+      return;
+    }
+    if (autoSkippedIdsRef.current.has(video.id) || autoSkippedRestrictedCountRef.current >= 3) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      autoSkippedIdsRef.current.add(video.id);
+      autoSkippedRestrictedCountRef.current += 1;
+      playFromQueueOrFallback(playlistNextEntry);
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [video, autoPlayNext, offlineMediaUrl, playlistNextEntry, streamDetails, playFromQueueOrFallback]);
+
   // PWA Background Play: Full Media Session API for lock-screen notification & Bluetooth controls
   const playNextTrack = useCallback(() => {
     if (playlistNextEntry) {
@@ -1212,8 +1295,81 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       typeof window !== 'undefined' && /^https?:\/\//.test(window.location.origin)
         ? `&origin=${encodeURIComponent(window.location.origin)}`
         : '';
-    return `${embedHost}/embed/${video.id}?autoplay=1&${chromeParams}${safeOrigin}${startParam}`;
+    return `${embedHost}/embed/${video.id}?autoplay=1&playsinline=1&${chromeParams}${safeOrigin}${startParam}`;
   }, [video?.id, engineMode, embedHost, interactiveEmbed]);
+
+  const nativeVideoSrc = offlineMediaUrl
+    ? offlineMediaUrl
+    : selectedVideoStream
+    ? buildStreamProxyUrl(selectedVideoStream.url, selectedVideoStream.clientType)
+    : '';
+
+  const attemptNativeAutoplay = useCallback((el: HTMLVideoElement | null) => {
+    if (!el || !video || isAudioOnly || engineMode !== 'HTML5_NATIVE') return;
+    const srcKey = `${video.id}:${el.currentSrc || nativeVideoSrc}`;
+    if (autoPlayAttemptedForSrcRef.current === srcKey) return;
+    autoPlayAttemptedForSrcRef.current = srcKey;
+
+    if (isDualTrackActive) {
+      el.muted = true;
+      el.volume = 0;
+      const aud = dualAudioRef.current;
+      el.play().catch(() => {});
+      if (aud) {
+        aud.currentTime = el.currentTime || 0;
+        aud.muted = isMuted;
+        aud.volume = volume;
+        aud.play().catch((err) => {
+          if (err?.name === 'NotAllowedError') {
+            aud.muted = true;
+            setIsMuted(true);
+            setAutoMutedByPolicy(true);
+            aud.play().catch(() => {});
+          }
+        });
+      }
+      return;
+    }
+
+    el.muted = isMuted;
+    el.volume = volume;
+    el.play().catch((err) => {
+      if (err?.name === 'NotAllowedError') {
+        el.muted = true;
+        setIsMuted(true);
+        setAutoMutedByPolicy(true);
+        el.play().catch(() => {});
+      }
+    });
+  }, [video?.id, isAudioOnly, engineMode, nativeVideoSrc, isDualTrackActive, isMuted, volume]);
+
+  const handleUnmuteFromBanner = useCallback(() => {
+    setAutoMutedByPolicy(false);
+    setIsMuted(false);
+    if (engineMode === 'HTML5_NATIVE') {
+      if (isDualTrackActive && dualAudioRef.current) {
+        dualAudioRef.current.muted = false;
+        dualAudioRef.current.volume = volume > 0 ? volume : 1;
+        dualAudioRef.current.play().catch(() => {});
+      } else if (nativeVideoRef.current) {
+        nativeVideoRef.current.muted = false;
+        nativeVideoRef.current.volume = volume > 0 ? volume : 1;
+      }
+    } else if (iframeRef.current?.contentWindow) {
+      iframeRef.current.contentWindow.postMessage(
+        JSON.stringify({ event: 'command', func: 'unMute', args: [] }),
+        '*'
+      );
+      iframeRef.current.contentWindow.postMessage(
+        JSON.stringify({ event: 'command', func: 'setVolume', args: [Math.round((volume > 0 ? volume : 1) * 100)] }),
+        '*'
+      );
+      iframeRef.current.contentWindow.postMessage(
+        JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+        '*'
+      );
+    }
+  }, [engineMode, isDualTrackActive, volume]);
 
   if (!video) return null;
 
@@ -1231,17 +1387,14 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       ? '1'
       : 'Like';
 
-  const nativeVideoSrc = offlineMediaUrl
-    ? offlineMediaUrl
-    : selectedVideoStream
-    ? buildStreamProxyUrl(selectedVideoStream.url, selectedVideoStream.clientType)
-    : '';
   const dualAudioSrc =
     isDualTrackActive && selectedAudioStream?.url
       ? buildStreamProxyUrl(selectedAudioStream.url, selectedAudioStream.clientType)
       : '';
   const isWaitingForStreamDetails =
-    isLoading && !offlineMediaUrl && streamDetails?.videoId !== video.id;
+    !offlineMediaUrl &&
+    streamDetails?.videoId !== video.id &&
+    (isLoading || engineMode === 'HTML5_NATIVE');
   const nativeAudioSrc = activeAudioCandidate?.src || '';
 
   const engineBadge = offlineMediaUrl
@@ -1500,6 +1653,8 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       nativeVideoSrc={nativeVideoSrc}
       stats={cinemaStats}
       embedErrorCode={embedErrorCode}
+      autoMutedByPolicy={autoMutedByPolicy}
+      onUnmuteFromBanner={handleUnmuteFromBanner}
       requiresSignIn={Boolean(streamDetails?.videoId === video.id && streamDetails.requiresSignIn)}
       playabilityReason={streamDetails?.videoId === video.id ? streamDetails.playabilityReason : null}
       playabilityMessage={streamDetails?.videoId === video.id ? streamDetails.playabilityMessage : null}
@@ -1527,10 +1682,16 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       onSeek={seekToSeconds}
       onSetVolume={(v) => {
         setVolume(v);
-        if (v > 0 && isMuted) setIsMuted(false);
+        if (v > 0 && isMuted) {
+          setIsMuted(false);
+          setAutoMutedByPolicy(false);
+        }
         if (v === 0) setIsMuted(true);
       }}
-      onToggleMute={() => setIsMuted((m) => !m)}
+      onToggleMute={() => {
+        setAutoMutedByPolicy(false);
+        setIsMuted((m) => !m);
+      }}
       onSetSpeed={setPlaybackSpeed}
       onToggleLoop={() => setIsLooping((l) => !l)}
       onToggleTheater={() => setIsTheater((t) => !t)}
@@ -1551,7 +1712,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       onPlayPrevious={playlistPrevEntry || onPlayPrevious ? effectiveOnPlayPrevious : undefined}
       onReplay={handleReplay}
       onShareTimestamp={handleShareTimestamp}
-      onNativeLoadedMetadata={(el) => handleNativeLoadedMetadata(el)}
+      onNativeLoadedMetadata={(el) => {
+        handleNativeLoadedMetadata(el);
+        attemptNativeAutoplay(el as HTMLVideoElement);
+      }}
       onNativeTimeUpdate={(sec) => reportProgress(sec)}
       onNativePlay={() => {
         setIsPlaying(true);
@@ -1579,7 +1743,10 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       }}
       onNativeError={handleNativeVideoError}
       onNativeWaiting={() => setIsBuffering(true)}
-      onNativeCanPlay={() => setIsBuffering(false)}
+      onNativeCanPlay={() => {
+        setIsBuffering(false);
+        attemptNativeAutoplay(nativeVideoRef.current);
+      }}
       onNativeProgress={(el) => {
         if (el.buffered.length > 0) {
           setBufferedSec(el.buffered.end(el.buffered.length - 1));
@@ -1731,14 +1898,6 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={cycleEngine}
-              title="Switch playback engine"
-              className="px-2.5 py-1 rounded-full bg-[var(--lt-surface-high)] hover:bg-[var(--lt-surface-highest)] text-[11px] font-semibold text-[var(--lt-on-bg)] whitespace-nowrap"
-            >
-              {engineBadge}
-            </button>
             <button
               type="button"
               onClick={() => setIsTheater((t) => !t)}
@@ -2002,18 +2161,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               </div>
             )}
 
-            {!isMinimized && nativeErrorHint && (
-              <div className="mx-3 lg:mx-0 mt-3 px-4 py-2 rounded-xl bg-[var(--lt-surface-high)] text-xs text-[var(--lt-on-surface-var)] flex items-center justify-between gap-3">
-                <span>{nativeErrorHint}</span>
-                <button
-                  type="button"
-                  onClick={() => setNativeErrorHint(null)}
-                  className="text-[var(--lt-on-bg)] font-medium"
-                >
-                  OK
-                </button>
-              </div>
-            )}
+            {/* Distraction-free watch screen: hide routine failover hints */}
 
             {/* Title & Channel & Action Bar */}
             {!isMinimized && (
@@ -2127,8 +2275,6 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
                   {views >= 0 && <span className="tabular-nums">{formatCompactNumber(views)} views</span>}
                   {views >= 0 && uploadDate && <span aria-hidden="true">·</span>}
                   {uploadDate && <span>{uploadDate}</span>}
-                  <span aria-hidden="true">·</span>
-                  <span className="text-[var(--lt-on-surface-var)]">{engineBadge}</span>
                   {sponsorSegments.length > 0 && (
                     <>
                       <span aria-hidden="true">·</span>

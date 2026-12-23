@@ -867,8 +867,97 @@ async function buildSapisidHashAuth(cookieHeader: string | undefined): Promise<s
   }
 }
 
+interface AnonYouTubeSession {
+  cookieHeader: string;
+  visitorData: string;
+  cookieNames: string[];
+  expiresAt: number;
+}
+
+let cachedAnonYtSession: AnonYouTubeSession | null = null;
+let inflightAnonYtSession: Promise<AnonYouTubeSession> | null = null;
+
+async function getAnonymousYouTubeSession(forceRefresh = false): Promise<AnonYouTubeSession> {
+  const now = Date.now();
+  if (!forceRefresh && cachedAnonYtSession && cachedAnonYtSession.expiresAt > now) {
+    return cachedAnonYtSession;
+  }
+  if (inflightAnonYtSession) return inflightAnonYtSession;
+
+  inflightAnonYtSession = (async () => {
+    try {
+      const res = await fetchWithTimeout(
+        'https://www.youtube.com/sw.js_data',
+        {
+          headers: {
+            'User-Agent': DESKTOP_USER_AGENT,
+            Accept: 'application/json, text/plain, */*',
+            Cookie: YOUTUBE_CONSENT_COOKIE
+          }
+        },
+        4500
+      );
+      if (res.ok) {
+        const setCookies =
+          typeof (res.headers as any).getSetCookie === 'function'
+            ? ((res.headers as any).getSetCookie() as string[])
+            : [];
+        const cookieMap = new Map<string, string>();
+        for (const pair of YOUTUBE_CONSENT_COOKIE.split(';')) {
+          const eq = pair.indexOf('=');
+          if (eq > 0) cookieMap.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+        }
+        for (const raw of setCookies) {
+          const first = raw.split(';')[0] || '';
+          const eq = first.indexOf('=');
+          if (eq > 0) {
+            const name = first.slice(0, eq).trim();
+            const val = first.slice(eq + 1).trim();
+            if (name && val) cookieMap.set(name, val);
+          }
+        }
+        const txt = (await res.text()).replace(/^\)\]\}'\n?/, '');
+        let visitorData = '';
+        try {
+          const json = JSON.parse(txt);
+          const candidate = json?.[0]?.[2]?.[0]?.[0]?.[13];
+          if (typeof candidate === 'string' && candidate.length > 10) {
+            visitorData = candidate;
+          }
+        } catch {
+          // ignore malformed sw.js_data body
+        }
+        const cookieHeader = Array.from(cookieMap.entries())
+          .map(([k, v]) => `${k}=${v}`)
+          .join('; ');
+        const session: AnonYouTubeSession = {
+          cookieHeader: cookieHeader || YOUTUBE_CONSENT_COOKIE,
+          visitorData,
+          cookieNames: Array.from(cookieMap.keys()),
+          expiresAt: Date.now() + 30 * 60 * 1000
+        };
+        cachedAnonYtSession = session;
+        return session;
+      }
+    } catch {
+      // fall through to consent-only session
+    } finally {
+      inflightAnonYtSession = null;
+    }
+    return {
+      cookieHeader: YOUTUBE_CONSENT_COOKIE,
+      visitorData: '',
+      cookieNames: ['CONSENT'],
+      expiresAt: Date.now() + 5 * 60 * 1000
+    };
+  })();
+
+  return inflightAnonYtSession;
+}
+
 export async function fetchInnerTubePlayer(videoId: string, userCookieHeader?: string) {
   const sapisidAuth = await buildSapisidHashAuth(userCookieHeader);
+  const anonSession = userCookieHeader ? null : await getAnonymousYouTubeSession();
   const baseClients = [
     {
       name: 'ANDROID_VR',
@@ -925,6 +1014,7 @@ export async function fetchInnerTubePlayer(videoId: string, userCookieHeader?: s
           clientVersion: c.version,
           hl: 'en',
           gl: 'US',
+          ...(anonSession?.visitorData ? { visitorData: anonSession.visitorData } : {}),
           ...c.extra
         },
         ...(c.name === 'TVHTML5_SIMPLY_EMBEDDED_PLAYER'
@@ -940,9 +1030,12 @@ export async function fetchInnerTubePlayer(videoId: string, userCookieHeader?: s
       'User-Agent': c.ua,
       'X-YouTube-Client-Name': c.id,
       'X-YouTube-Client-Version': c.version,
-      Cookie: userCookieHeader || YOUTUBE_CONSENT_COOKIE,
+      Cookie: userCookieHeader || anonSession?.cookieHeader || YOUTUBE_CONSENT_COOKIE,
       'Content-Type': 'application/json'
     };
+    if (!userCookieHeader && anonSession?.visitorData) {
+      headers['X-Goog-Visitor-Id'] = anonSession.visitorData;
+    }
     if (isWebLike) {
       headers.Origin = 'https://www.youtube.com';
       headers.Referer = 'https://www.youtube.com/';
@@ -3081,7 +3174,21 @@ export function createApiApp() {
       }
       const range = req.headers.range;
       if (range && typeof range === 'string') {
-        h.Range = range;
+        // On Vercel serverless, clamp open-ended "bytes=START-" to 3.5 MB chunks so HD video never hits the 4.5 MB body limit
+        const openMatch = process.env.VERCEL === '1' ? range.match(/^bytes=(\d+)-$/i) : null;
+        if (openMatch) {
+          const start = parseInt(openMatch[1], 10);
+          if (Number.isFinite(start) && start >= 0) {
+            const chunkBytes = 3_670_016; // 3.5 MiB
+            h.Range = `bytes=${start}-${start + chunkBytes - 1}`;
+          } else {
+            h.Range = range;
+          }
+        } else {
+          h.Range = range;
+        }
+      } else if (!isHead && process.env.VERCEL === '1') {
+        h.Range = 'bytes=0-3670015';
       }
       return h;
     };
@@ -3125,6 +3232,7 @@ export function createApiApp() {
       if (!upstream.headers.get('accept-ranges')) {
         res.setHeader('Accept-Ranges', 'bytes');
       }
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length, X-LiveTube-Client');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       if (clientType) res.setHeader('X-LiveTube-Client', clientType);
 
@@ -3146,6 +3254,41 @@ export function createApiApp() {
 
   app.get('/api/stream-proxy', (req, res) => {
     void handleStreamProxy(req, res, false);
+  });
+
+  app.get('/api/session/self', async (req, res) => {
+    try {
+      const force = String(req.query.refresh || '') === '1';
+      const session = await getAnonymousYouTubeSession(force);
+      const rawCookieHeader = String(req.headers.cookie || '');
+      if (!/(?:^|;\s*)lt_session=/.test(rawCookieHeader)) {
+        const bytes = new Uint8Array(18);
+        globalThis.crypto.getRandomValues(bytes);
+        const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        res.setHeader(
+          'Set-Cookie',
+          `lt_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}`
+        );
+      }
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json({
+        active: true,
+        mode: 'anonymous-visitor',
+        hasVisitorData: Boolean(session.visitorData),
+        cookieNames: session.cookieNames,
+        canUnlockAgeRestricted: false,
+        expiresAt: session.expiresAt
+      });
+    } catch {
+      return res.status(500).json({ active: false, error: 'Unable to initialize session.' });
+    }
+  });
+
+  app.post('/api/auth/browser-sync', (_req, res) => {
+    return res.status(501).json({
+      error: 'Direct browser sign-in sync only works when running LiveTube locally on your own computer. On cloud hosting like Vercel, browsers forbid reading YouTube HttpOnly cookies directly.',
+      code: 'SERVERLESS_UNSUPPORTED'
+    });
   });
 
   app.get('/api/ytdlp/status', (_req, res) => {
